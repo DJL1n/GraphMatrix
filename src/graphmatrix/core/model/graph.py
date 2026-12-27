@@ -176,6 +176,8 @@ class PlotSpec:
     line_style: str = "solid"  # one of LINE_STYLES
     z: str = ""  # colour/height column for Z_STYLES
     cmap: str = "viridis"  # colormap for colour-mapped / heatmap / contour styles
+    fill: bool = False  # paint an area wash under the line
+    hidden: bool = False  # hide series without deleting its data
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -194,6 +196,8 @@ class PlotSpec:
             "line_style": self.line_style,
             "z": self.z,
             "cmap": self.cmap,
+            "fill": bool(self.fill),
+            "hidden": bool(self.hidden),
         }
 
     @classmethod
@@ -214,6 +218,8 @@ class PlotSpec:
             line_style=payload.get("line_style", "solid"),
             z=payload.get("z", ""),
             cmap=payload.get("cmap", "viridis"),
+            fill=bool(payload.get("fill", False)),
+            hidden=bool(payload.get("hidden", False)),
         )
 
 
@@ -226,6 +232,10 @@ class Annotation:
     y: float = 0.95
     color: str = "#000000"
     size: float = 11.0
+    bold: bool = False
+    leader: bool = False
+    leader_x: float | None = None
+    leader_y: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -234,6 +244,10 @@ class Annotation:
             "y": self.y,
             "color": self.color,
             "size": self.size,
+            "bold": bool(self.bold),
+            "leader": bool(self.leader),
+            "leader_x": self.leader_x,
+            "leader_y": self.leader_y,
         }
 
     @classmethod
@@ -244,6 +258,10 @@ class Annotation:
             y=payload.get("y", 0.95),
             color=payload.get("color", "#000000"),
             size=payload.get("size", 11.0),
+            bold=bool(payload.get("bold", False)),
+            leader=bool(payload.get("leader", False)),
+            leader_x=payload.get("leader_x"),
+            leader_y=payload.get("leader_y"),
         )
 
 
@@ -307,6 +325,10 @@ class Layer:
     show_legend: bool = True
     minor_ticks: bool = True
     tick_direction: str = "out"
+    #: "l" = L-shaped axes with light lines closing the panel; "box" = full box.
+    axis_style: str = "l"
+    axis_color: str = ""  # empty = theme ink
+    axis_width: float = 1.4
     show_y_axis: bool = True  # hide ticks/labels/spine for clean stacked panels
     #: How the layer's Y values are drawn: "absolute" or "normalized" (0..1).
     y_mode: str = "absolute"
@@ -328,6 +350,39 @@ class Layer:
             value = str(value or "absolute")
             if value not in Y_MODES:
                 value = "absolute"
+        if name == "tick_direction":
+            value = str(value or "out").lower()
+            if value in ("both", "inout", "in-out", "in_out", "inward + outward"):
+                value = "inout"
+            elif value in ("inward", "inside", "in"):
+                value = "in"
+            elif value in ("outward", "outside", "out"):
+                value = "out"
+            if value not in TICK_DIRECTIONS:
+                value = "out"
+        if name == "axis_style":
+            value = str(value or "l").lower()
+            if value in (
+                "l-shape",
+                "lshape",
+                "open",
+                "l_shape",
+                "l-shape only",
+                "l only",
+            ):
+                value = "l"
+            elif value in (
+                "rectangle",
+                "closed",
+                "full",
+                "frame",
+                "box",
+                "full closed rectangle",
+                "closed rectangle",
+            ):
+                value = "box"
+            if value not in ("l", "box"):
+                value = "l"
         super().__setattr__(name, value)
 
     def add_plot(self, spec: PlotSpec) -> PlotSpec:
@@ -365,6 +420,9 @@ class Layer:
             "show_legend": self.show_legend,
             "minor_ticks": self.minor_ticks,
             "tick_direction": self.tick_direction,
+            "axis_style": self.axis_style,
+            "axis_color": self.axis_color,
+            "axis_width": self.axis_width,
             "show_y_axis": self.show_y_axis,
             "y_mode": self.y_mode,
             "z_label": self.z_label,
@@ -397,6 +455,9 @@ class Layer:
         if td == "both":
             td = "inout"
         layer.tick_direction = td
+        layer.axis_style = payload.get("axis_style", payload.get("border_style", "l"))
+        layer.axis_color = str(payload.get("axis_color", "") or "")
+        layer.axis_width = float(payload.get("axis_width", 1.4) or 1.4)
         layer.z_label = payload.get("z_label", "Value")
         layer.label_font_family = payload.get("label_font_family", "")
         layer.label_font_size = payload.get("label_font_size", 12.0)

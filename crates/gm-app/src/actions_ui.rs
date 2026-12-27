@@ -268,6 +268,9 @@ impl GraphMatrixApp {
     }
 
     pub(crate) fn apply_act(&mut self, act: Act, cx: &mut Context<Self>) {
+        if !matches!(act, Act::Noop) {
+            self.toast = None;
+        }
         match act {
             Act::ToggleMenu(menu) => {
                 self.open_menu = if self.open_menu == Some(menu) {
@@ -308,7 +311,15 @@ impl GraphMatrixApp {
                 }
             }
             Act::ToggleInspector => self.inspector_open = !self.inspector_open,
-            Act::ToggleReadout => self.show_readout = !self.show_readout,
+            Act::ToggleReadout => {
+                self.show_readout = !self.show_readout;
+                self.prefs.show_readout = self.show_readout;
+                crate::actions::save_preferences(&self.prefs);
+                self.bridge_best_effort(
+                    "prefs.set",
+                    json!({"show_readout": self.show_readout}),
+                );
+            }
             Act::TogglePlotGrid => {
                 if !self.has_graph() { self.notify_error("Create or open a graph first", cx); return; }
                 self.push_undo();
@@ -339,20 +350,16 @@ impl GraphMatrixApp {
             }
             Act::NewGraph => self.new_graph(cx),
             Act::GraphType(idx) => {
-                let names = [
-                    "Simple panel",
-                    "Stack (vertical)",
-                    "Stacked line",
-                    "Double Y (2Y)",
-                    "X-Twin",
-                    "Grid (m × n)",
-                ];
-                if let Some(name) = names.get(idx) {
+                let ids = ["simple", "stack", "stack-line", "double-y", "x-twin", "grid"];
+                if let Some(id) = ids.get(idx) {
                     self.push_undo();
-                    self.active_figure_mut().graph_type = (*name).to_string();
-                    self.bridge_best_effort("graph.apply", json!({"fields": {"graph_type": name}}));
+                    self.active_figure_mut().graph_type = (*id).to_string();
+                    self.bridge_best_effort("graph.apply", json!({"fields": {"graph_type": id}}));
                     self.mark_dirty();
-                    self.status_message = Some(format!("Graph type → {name}"));
+                    self.status_message = Some(format!(
+                        "Graph type → {}",
+                        crate::actions::graph_type_label(id)
+                    ));
                 }
                 self.open_menu = None;
             }
@@ -405,16 +412,30 @@ impl GraphMatrixApp {
             Act::ToggleBold => {
                 if !self.has_graph() { self.notify_error("Create or open a graph first", cx); return; }
                 self.push_undo();
-                let fig = self.active_figure_mut();
-                fig.annotation.bold = !fig.annotation.bold;
+                {
+                    let fig = self.active_figure_mut();
+                    fig.annotation.bold = !fig.annotation.bold;
+                }
+                self.sync_annotation_to_bridge();
                 self.mark_dirty();
+                self.status_message = Some(format!(
+                    "Annotation bold {}",
+                    if self.active_figure().annotation.bold { "on" } else { "off" }
+                ));
             }
             Act::ToggleLeader => {
                 if !self.has_graph() { self.notify_error("Create or open a graph first", cx); return; }
                 self.push_undo();
-                let fig = self.active_figure_mut();
-                fig.annotation.leader = !fig.annotation.leader;
+                {
+                    let fig = self.active_figure_mut();
+                    fig.annotation.leader = !fig.annotation.leader;
+                }
+                self.sync_annotation_to_bridge();
                 self.mark_dirty();
+                self.status_message = Some(format!(
+                    "Annotation leader {}",
+                    if self.active_figure().annotation.leader { "on" } else { "off" }
+                ));
             }
             Act::ToggleXScale => {
                 if !self.has_graph() { self.notify_error("Create or open a graph first", cx); return; }
@@ -429,7 +450,7 @@ impl GraphMatrixApp {
                 if let Some(range) = saved {
                     self.linear_limits.insert(key, range);
                 }
-                self.bridge_best_effort("graph.apply", json!({"fields": {"x_scale": value}}));
+                self.bridge_best_effort("graph.apply", json!({"fields": {"x_scale": value.to_lowercase()}}));
                 self.mark_dirty();
             }
             Act::ToggleYScale => {
@@ -445,7 +466,7 @@ impl GraphMatrixApp {
                 if let Some(range) = saved {
                     self.linear_limits.insert(key, range);
                 }
-                self.bridge_best_effort("graph.apply", json!({"fields": {"y_scale": value}}));
+                self.bridge_best_effort("graph.apply", json!({"fields": {"y_scale": value.to_lowercase()}}));
                 self.mark_dirty();
             }
             Act::ToggleExportFlag(bit) => {
@@ -750,31 +771,44 @@ impl GraphMatrixApp {
             Act::ShowDigitize => {
                 self.modal = Some(Modal::Form(ModalForm {
                     title: "Digitize from image".into(),
-                    intro: "Extract (x, y) points from a plot image.".into(),
-                    fields: vec![FormField {
-                        label: "Image path".into(),
-                        value: String::new(),
-                        mono: true,
-                    }],
+                    intro: "Extract (x, y) points from a plot image. Anchors default to the full image (0..1 data range).".into(),
+                    fields: vec![
+                        FormField { label: "Image path".into(), value: String::new(), mono: true },
+                        FormField { label: "X min".into(), value: "0".into(), mono: true },
+                        FormField { label: "X max".into(), value: "1".into(), mono: true },
+                        FormField { label: "Y min".into(), value: "0".into(), mono: true },
+                        FormField { label: "Y max".into(), value: "1".into(), mono: true },
+                    ],
                     active: 0,
                     action: FormAction::Digitize,
                     result: None,
                 }));
             }
             Act::ShowLiveData => {
-                let live = &self.snapshot.project.live;
+                let live = self.snapshot.project.live.clone();
+                let ws = &self.snapshot.worksheet;
+                let source_default = if live.source.contains('→') {
+                    String::new()
+                } else {
+                    live.source.clone()
+                };
+                let target_default = if live.target.contains('/') && !live.target.contains('·') {
+                    live.target.clone()
+                } else {
+                    format!("{}/{}", ws.book, ws.sheet)
+                };
                 self.modal = Some(Modal::Form(ModalForm {
                     title: "Live data".into(),
                     intro: "Configure the file/sensor source feeding the active worksheet.".into(),
                     fields: vec![
                         FormField {
                             label: "Source".into(),
-                            value: live.source.clone(),
+                            value: source_default,
                             mono: true,
                         },
                         FormField {
                             label: "Target".into(),
-                            value: live.target.clone(),
+                            value: target_default,
                             mono: false,
                         },
                         FormField {
@@ -965,7 +999,7 @@ impl GraphMatrixApp {
     pub(crate) fn open_picker(&mut self, title: &str, action: PickerAction, options: &[&str]) {
         let current_value = match action {
             PickerAction::JournalPreset => self.active_figure().journal.clone(),
-            PickerAction::PlotTheme => self.prefs.canvas_theme.clone(),
+            PickerAction::PlotTheme => self.prefs.plot_theme.clone(),
             PickerAction::FigurePaper => self.active_figure().paper_label.clone(),
             PickerAction::GraphType => self.active_figure().graph_type.clone(),
             PickerAction::Branch => self.snapshot.timeline.branch.clone(),
@@ -974,7 +1008,13 @@ impl GraphMatrixApp {
         let options: Vec<String> = options.iter().map(|s| s.to_string()).collect();
         let current = options
             .iter()
-            .position(|o| o == &current_value || o.contains(&current_value))
+            .position(|o| {
+                if action == PickerAction::GraphType {
+                    crate::actions::graph_type_id(o) == crate::actions::graph_type_id(&current_value)
+                } else {
+                    o == &current_value || o.contains(&current_value)
+                }
+            })
             .unwrap_or(0);
         self.modal = Some(Modal::Picker(PickerModal {
             title: title.to_string(),
@@ -991,6 +1031,7 @@ impl GraphMatrixApp {
         index: usize,
         cx: &mut Context<Self>,
     ) {
+        self.toast = None;
         if matches!(
             action,
             PickerAction::JournalPreset
@@ -1066,23 +1107,36 @@ impl GraphMatrixApp {
             }
             PickerAction::PlotTheme => {
                 self.push_undo();
-                self.prefs.canvas_theme = choice.clone();
-                let palettes: &[&[&str]] = &[
-                    &["0C8C93", "D8524F", "6B5BE0", "F5B455", "4FA6D9", "C77DBA", "7AB87A", "8B95A7"],
-                    &["0072B2", "D55E00", "009E73", "CC79A7", "E69F00", "56B4E9", "F0E442", "000000"],
-                    &["18222F", "4C5B6D", "7A899D", "A6B3C3", "273447", "607289", "8B95A7", "3F5065"],
-                    &["268BD2", "DC322F", "859900", "B58900", "6C71C4", "2AA198", "D33682", "CB4B16"],
-                    &["E63946", "F4A261", "2A9D8F", "457B9D", "8338EC", "FF006E", "3A86FF", "FB5607"],
-                ];
-                let palette = palettes[index % palettes.len()];
+                self.prefs.plot_theme = choice.clone();
+                crate::actions::save_preferences(&self.prefs);
+                let lower = choice.to_lowercase();
+                let palette: &[&str] = if lower.contains("colorblind") {
+                    &["0072B2", "D55E00", "009E73", "CC79A7", "E69F00", "56B4E9", "F0E442", "000000"]
+                } else if lower.contains("monochrome") || lower.contains("gray") {
+                    &["18222F", "4C5B6D", "7A899D", "A6B3C3", "273447", "607289", "8B95A7", "3F5065"]
+                } else if lower.contains("solarized") {
+                    &["268BD2", "DC322F", "859900", "B58900", "6C71C4", "2AA198", "D33682", "CB4B16"]
+                } else if lower.contains("vivid") {
+                    &["E63946", "F4A261", "2A9D8F", "457B9D", "8338EC", "FF006E", "3A86FF", "FB5607"]
+                } else {
+                    &["0C8C93", "D8524F", "6B5BE0", "F5B455", "4FA6D9", "C77DBA", "7AB87A", "8B95A7"]
+                };
+                let mut sent_colors = Vec::new();
                 {
                     let fig = self.active_figure_mut();
                     for (i, plot) in fig.plots.iter_mut().enumerate() {
                         plot.color = palette[i % palette.len()].to_string();
+                        sent_colors.push((i, plot.color.clone()));
                     }
                     for (i, entry) in fig.legend.iter_mut().enumerate() {
                         entry.color = palette[i % palette.len()].to_string();
                     }
+                }
+                for (i, color) in sent_colors {
+                    self.bridge_best_effort(
+                        "graph.update_plot",
+                        json!({"index": i, "color": color}),
+                    );
                 }
                 self.bridge_best_effort("graph.apply", json!({"fields": {"plot_theme": choice}}));
                 self.mark_dirty();
@@ -1115,23 +1169,38 @@ impl GraphMatrixApp {
                         "height_mm": self.active_figure().height_mm,
                     }}),
                 );
+                self.reset_page_view();
                 self.mark_dirty();
-                self.status_message = Some(format!(
-                    "Paper → {} · {} × {} mm",
-                    choice,
-                    self.active_figure().width_mm as i32,
-                    self.active_figure().height_mm as i32
-                ));
+                self.status_message = Some(format!("Paper → {choice}"));
             }
             PickerAction::GraphType => {
                 self.push_undo();
-                self.active_figure_mut().graph_type = choice.clone();
-                self.bridge_best_effort("graph.apply", json!({"fields": {"graph_type": choice}}));
+                let id = crate::actions::graph_type_id(&choice).to_string();
+                self.active_figure_mut().graph_type = id.clone();
+                self.bridge_best_effort("graph.apply", json!({"fields": {"graph_type": id}}));
                 self.mark_dirty();
-                self.status_message = Some(format!("Graph type → {choice}"));
+                self.status_message = Some(format!("Graph type → {}", crate::actions::graph_type_label(&id)));
             }
             PickerAction::Branch => {
-                self.snapshot.timeline.branch = choice.clone();
+                if self.snapshot.timeline.branch != choice {
+                    let old_branch = self.snapshot.timeline.branch.clone();
+                    {
+                        let tl = &mut self.snapshot.timeline;
+                        tl.branch = choice.clone();
+                        std::mem::swap(&mut tl.steps, &mut tl.side_steps);
+                        tl.side_label = old_branch;
+                        let main_count = tl.steps.len();
+                        tl.side_detail = format!(
+                            "{} step{}",
+                            main_count,
+                            if main_count == 1 { "" } else { "s" }
+                        );
+                        tl.steps_badge = format!(
+                            "{} steps · 2 branches",
+                            tl.steps.len()
+                        );
+                    }
+                }
                 self.status_message = Some(format!("Branch → {choice}"));
             }
             PickerAction::ObjectActions => match index {
@@ -1343,6 +1412,7 @@ impl GraphMatrixApp {
         let payload = json!({
             "chrome_theme": if self.light { "light" } else { "dark" },
             "canvas_theme": self.prefs.canvas_theme,
+            "plot_theme": self.prefs.plot_theme,
             "wheel_zoom": self.prefs.wheel_zoom,
             "autosave": self.prefs.autosave,
             "autosave_interval_min": self.prefs.autosave_interval_min,
@@ -1473,19 +1543,50 @@ impl GraphMatrixApp {
         cx.notify();
     }
 
+    pub(crate) fn clear_worksheet_cell(&mut self, row: u32, col: u32) {
+        if let Some(r) = self.snapshot.worksheet.rows.iter_mut().find(|r| r.index == row) {
+            if let Some(c) = r.cells.get_mut(col as usize) {
+                c.clear();
+            }
+        }
+        self.snapshot.worksheet.formula_value.clear();
+        self.snapshot.worksheet.formula_text.clear();
+        let cell = format!(
+            "{}{}",
+            crate::actions::column_letter_pub(col as usize),
+            row
+        );
+        let sheet = format!(
+            "{}/{}",
+            self.snapshot.worksheet.book, self.snapshot.worksheet.sheet
+        );
+        self.bridge_best_effort(
+            "worksheet.set_cells",
+            json!({
+                "a1": cell,
+                "values": [[""]],
+                "sheet": sheet,
+            }),
+        );
+        self.bridge_best_effort(
+            "worksheet.select",
+            json!({
+                "sheet": sheet,
+                "active_row": row,
+                "active_col": col,
+            }),
+        );
+        self.worksheet_recompute_counts();
+        self.refresh_sheet_cache();
+    }
+
     pub(crate) fn edit_cut(&mut self, cx: &mut Context<Self>) {
         self.edit_copy(cx);
         if self.workspace == Workspace::Worksheet {
             let row = self.snapshot.worksheet.selection.active_row;
             let col = self.snapshot.worksheet.selection.active_col;
             self.push_undo();
-            if let Some(r) = self.snapshot.worksheet.rows.iter_mut().find(|r| r.index == row) {
-                if let Some(c) = r.cells.get_mut(col as usize) {
-                    c.clear();
-                }
-            }
-            self.snapshot.worksheet.formula_value.clear();
-            self.snapshot.worksheet.formula_text.clear();
+            self.clear_worksheet_cell(row, col);
             self.mark_dirty();
             self.status_message = Some("Cut cell".into());
         }
@@ -1545,7 +1646,8 @@ impl GraphMatrixApp {
                             kind: "Float64".into(),
                             has_formula: false,
                             width: 122.0,
-                        });
+                ..Default::default()
+            });
                         for row in ws.rows.iter_mut() {
                             row.cells.push(String::new());
                         }
@@ -1682,16 +1784,12 @@ impl GraphMatrixApp {
             Workspace::Worksheet => {
                 let row = self.snapshot.worksheet.selection.active_row;
                 let col = self.snapshot.worksheet.selection.active_col;
-                if let Some(r) = self.snapshot.worksheet.rows.iter_mut().find(|r| r.index == row) {
-                    if let Some(c) = r.cells.get_mut(col as usize) {
-                        c.clear();
-                    }
-                }
-                self.snapshot.worksheet.formula_value.clear();
-                self.snapshot.worksheet.formula_text.clear();
-                self.refresh_sheet_cache();
+                self.clear_worksheet_cell(row, col);
                 self.mark_dirty();
-                self.status_message = Some("Cleared cell".into());
+                self.status_message = Some(format!(
+                    "Cleared {}",
+                    self.snapshot.worksheet.active_cell
+                ));
             }
             Workspace::Analysis => {
                 self.status_message = Some("Analysis output kept in the results log".into());
@@ -1720,7 +1818,11 @@ impl GraphMatrixApp {
             .unwrap_or(1)
             + 1;
         let name = format!("Layer {n}");
-        self.active_figure_mut().layer_name = name.clone();
+        {
+            let fig = self.active_figure_mut();
+            fig.layer_name = name.clone();
+            fig.layer_count = fig.layer_count.max(1) + 1;
+        }
         self.bridge_best_effort("graph.add_layer", json!({"name": name}));
         self.mark_dirty();
         self.status_message = Some(format!("Added {name}"));
@@ -1750,6 +1852,27 @@ impl GraphMatrixApp {
         self.mark_dirty();
         self.status_message = Some("Edit annotation text and press Enter".into());
         cx.notify();
+    }
+
+    pub(crate) fn sync_annotation_to_bridge(&mut self) {
+        if !self.has_graph() {
+            return;
+        }
+        let ann = self.active_figure().annotation.clone();
+        self.bridge_best_effort(
+            "graph.apply",
+            json!({"fields": {"annotation": {
+                "text": ann.text,
+                "x": ann.x,
+                "y": ann.y,
+                "size": ann.size,
+                "bold": ann.bold,
+                "leader": ann.leader,
+                "color": ann.color,
+                "leader_x": ann.leader_x,
+                "leader_y": ann.leader_y,
+            }}}),
+        );
     }
 
     pub(crate) fn add_refline_with(
@@ -1988,16 +2111,20 @@ impl GraphMatrixApp {
         ];
         let fig = self.active_figure_mut();
         let color = colors[fig.plots.len() % colors.len()].to_string();
-        let symbol = if style.contains("symbol") { "circle" } else { "" };
+        let symbol = if style.contains("symbol") { "o" } else { "" };
         fig.plots.push(Plot {
             name: legend.clone(),
-            style: format!("Line + symbols · {} pts", points.len()),
+            style: if symbol.is_empty() {
+                format!("Line · {} pts", points.len())
+            } else {
+                format!("Line + symbols · {} pts", points.len())
+            },
             style_kind: style.clone(),
             legend: legend.clone(),
             color: color.clone(),
             symbol: symbol.into(),
             points,
-line_width: 2.0,
+            line_width: 2.0,
             symbol_size: 7.0,
             line_style: "solid".into(),
             hidden: false,
@@ -2005,7 +2132,7 @@ line_width: 2.0,
         });
         fig.legend.push(gm_bridge::LegendEntry {
             name: legend.clone(),
-            color,
+            color: color.clone(),
             symbol: !symbol.is_empty(),
         });
         let bounds: Vec<f64> = fig.plots.iter().flat_map(|p| p.points.iter().map(|p| p[1])).collect();
@@ -2018,7 +2145,20 @@ line_width: 2.0,
         }
         self.bridge_best_effort(
             "graph.add_plot",
-            json!({"sheet": sheet, "x": x_name, "y": y_name, "legend": legend, "style": style}),
+            json!({
+                "sheet": sheet,
+                "x": x_name,
+                "y": y_name,
+                "legend": legend,
+                "x_label": x_name,
+                "y_label": y_name,
+                "style": style,
+                "color": color,
+                "symbol": symbol,
+                "line_width": 2.0,
+                "symbol_size": 7.0,
+                "line_style": "solid",
+            }),
         );
         self.sync_figures();
         self.mark_dirty();
@@ -2082,6 +2222,13 @@ line_width: 2.0,
                 self.push_undo();
                 self.snapshot.explorer.recent.clear();
                 self.snapshot.project.recent.clear();
+                self.recent_projects.clear();
+                if let Some(store) = crate::actions::recent_store_path() {
+                    if let Some(parent) = store.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let _ = std::fs::write(&store, "[]");
+                }
                 self.status_message = Some("Recent projects cleared".into());
             }
             ConfirmAction::NewProject => {
@@ -2091,6 +2238,34 @@ line_width: 2.0,
             ConfirmAction::OpenPath(path) => {
                 self.modal = None;
                 self.open_project_path_now(&path, cx);
+            }
+            ConfirmAction::RemoveLayer => {
+                let count = self.active_figure().layer_count.max(1);
+                if count > 1 && self.has_graph() {
+                    let idx = count - 1;
+                    match self.rpc("graph.remove_layer", json!({"index": idx})) {
+                        Ok(_) => {
+                            let fig = self.active_figure_mut();
+                            fig.layer_count = count - 1;
+                            fig.layer_name = format!("Layer {}", fig.layer_count);
+                            self.sync_figures();
+                            self.mark_dirty();
+                            self.status_message = Some(format!("Removed layer {}", idx + 1));
+                        }
+                        Err(err) if self.bridge.is_some() => {
+                            self.notify_error(format!("Remove layer failed: {err}"), cx);
+                            self.modal = None;
+                            return;
+                        }
+                        Err(_) => {
+                            let fig = self.active_figure_mut();
+                            fig.layer_count = count - 1;
+                            fig.layer_name = format!("Layer {}", fig.layer_count);
+                            self.mark_dirty();
+                            self.status_message = Some(format!("Removed layer {}", idx + 1));
+                        }
+                    }
+                }
             }
         }
         self.modal = None;
@@ -2132,18 +2307,32 @@ line_width: 2.0,
                 obj.columns = ws
                     .columns
                     .iter()
-                    .map(|c| gm_bridge::ObjectColumn {
-                        letter: c.letter.clone(),
-                        name: c.name.clone(),
-                        role: c.role.clone(),
-                        units: c.units.clone(),
-                        values: ws.total_rows.to_string(),
-                        source: if c.has_formula {
-                            "Formula column".into()
-                        } else {
-                            "Imported or generated".into()
-                        },
-                        is_formula: c.has_formula,
+                    .enumerate()
+                    .map(|(idx, c)| {
+                        let count = ws
+                            .rows
+                            .iter()
+                            .filter(|r| {
+                                r.cells
+                                    .get(idx)
+                                    .map(|v| !v.trim().is_empty())
+                                    .unwrap_or(false)
+                            })
+                            .count();
+                        gm_bridge::ObjectColumn {
+                            letter: c.letter.clone(),
+                            name: c.name.clone(),
+                            role: c.role.clone(),
+                            units: c.units.clone(),
+                            values: count.to_string(),
+                            source: if c.has_formula {
+                                "Formula column".into()
+                            } else {
+                                "Imported or generated".into()
+                            },
+                            is_formula: c.has_formula,
+                ..Default::default()
+            }
                     })
                     .collect();
                 obj.properties = vec![
@@ -2342,6 +2531,18 @@ line_width: 2.0,
             "Configure inputs for {} and press ⌘↵ or Run analysis.",
             title
         );
+        let selected_tool = serde_json::to_value(&self.snapshot.analysis.selected_tool).unwrap_or(Value::Null);
+        let form_value = serde_json::to_value(&self.snapshot.analysis.form).unwrap_or(Value::Null);
+        let toggles_value = serde_json::to_value(&self.snapshot.analysis.toggles).unwrap_or(Value::Null);
+        self.bridge_best_effort(
+            "analysis.select_tool",
+            json!({
+                "id": id,
+                "selected_tool": selected_tool,
+                "form": form_value,
+                "toggles": toggles_value,
+            }),
+        );
         self.status_message = Some(format!("Analysis tool → {title}"));
     }
 
@@ -2349,6 +2550,12 @@ line_width: 2.0,
         let id = self.analysis_tool.clone();
         self.snapshot.analysis.form = analysis_form_for(&id, self);
         self.snapshot.analysis.toggles = analysis_toggles_for(&id);
+        let form_value = serde_json::to_value(&self.snapshot.analysis.form).unwrap_or(Value::Null);
+        let toggles_value = serde_json::to_value(&self.snapshot.analysis.toggles).unwrap_or(Value::Null);
+        self.bridge_best_effort(
+            "analysis.select_tool",
+            json!({"id": id, "form": form_value, "toggles": toggles_value}),
+        );
         self.status_message = Some("Analysis form reset".into());
         cx.notify();
     }
@@ -2361,76 +2568,80 @@ line_width: 2.0,
                 .find(|f| f.label == label)
                 .map(|f| f.value.clone())
         };
-        let sheet = get_val("Sheet").unwrap_or_else(|| "Book1/Sheet1".into());
-        let x_col = get_val("X column")
-            .unwrap_or_else(|| "X".into())
-            .split('·')
-            .next()
-            .unwrap_or("X")
-            .trim()
-            .to_string();
-        let y_col = get_val("Y column")
-            .unwrap_or_else(|| "Signal".into())
-            .split('·')
-            .next()
-            .unwrap_or("Signal")
-            .trim()
-            .to_string();
+        let strip_units = |value: String| -> String {
+            value.split('·').next().unwrap_or("").trim().to_string()
+        };
+        let sheet = get_val("Sheet")
+            .unwrap_or_else(|| format!("{}/{}", self.snapshot.worksheet.book, self.snapshot.worksheet.sheet))
+            .replace(" / ", "/");
+        let x_col = strip_units(get_val("X column").unwrap_or_else(|| "X".into()));
+        let y_col = strip_units(get_val("Y column").unwrap_or_else(|| "Y".into()));
         let mut params = json!({
             "tool": tool,
-            "sheet": sheet.replace(" / ", "/"),
+            "sheet": sheet,
             "x": x_col,
             "y": y_col,
         });
-        if let Some(v) = get_val("Prominence") {
-            if let Ok(n) = v.parse::<f64>() {
-                params["prominence"] = json!(n);
+        for field in &form {
+            if field.kind == "section" || field.kind == "select" && matches!(field.label.as_str(), "Sheet" | "X column" | "Y column") {
+                continue;
             }
-        }
-        if let Some(v) = get_val("Min distance") {
-            if let Ok(n) = v.parse::<i64>() {
-                params["distance"] = json!(n);
+            let key: Option<&str> = match field.label.as_str() {
+                "Prominence" => Some("prominence"),
+                "Min distance" => Some("distance"),
+                "Min width" => Some("width"),
+                "Max peaks" => Some("max_peaks"),
+                "Method" => Some("method"),
+                "Window" => Some("window"),
+                "Order" => Some("order"),
+                "Points" => Some("points"),
+                "Cutoff" => Some("cutoff"),
+                "Confidence" => Some("confidence"),
+                "Start" => Some("start"),
+                "Stop" => Some("stop"),
+                "Bins" | "Bin count" => Some("bins"),
+                "Alpha" => Some("alpha"),
+                "Max iterations" => Some("max_iterations"),
+                "Detect" => Some("detect"),
+                "Baseline" => Some("baseline"),
+                "Smoothing" => Some("smoothing"),
+                "Model" => Some("model"),
+                "Loss" => Some("loss"),
+                "Threshold" => Some("threshold"),
+                "Quantiles" => Some("quantiles"),
+                "Scope" => Some("scope"),
+                "Max rows" => Some("max_rows"),
+                "Fit" => Some("fit"),
+                "Summary" => Some("summary"),
+                "Test" => Some("test"),
+                _ => None,
+            };
+            let Some(key) = key else { continue };
+            let raw = field.value.trim();
+            if raw.is_empty() {
+                continue;
             }
-        }
-        if let Some(v) = get_val("Min width") {
-            if let Ok(n) = v.parse::<f64>() {
-                params["width"] = json!(n);
+            if field.kind == "number" || raw.parse::<f64>().is_ok() {
+                if let Ok(n) = raw.parse::<f64>() {
+                    if n.fract() == 0.0 && matches!(key, "distance" | "max_peaks" | "window" | "order" | "points" | "bins" | "max_iterations" | "quantiles" | "max_rows") {
+                        params[key] = json!(n as i64);
+                    } else {
+                        params[key] = json!(n);
+                    }
+                    continue;
+                }
             }
-        }
-        if let Some(v) = get_val("Max peaks") {
-            if let Ok(n) = v.parse::<i64>() {
-                params["max_peaks"] = json!(n);
-            }
-        }
-        if let Some(v) = get_val("Method") {
-            params["method"] = json!(v);
-        }
-        if let Some(v) = get_val("Window") {
-            if let Ok(n) = v.parse::<i64>() {
-                params["window"] = json!(n);
-            }
-        }
-        if let Some(v) = get_val("Order") {
-            if let Ok(n) = v.parse::<i64>() {
-                params["order"] = json!(n);
-            }
-        }
-        if let Some(v) = get_val("Points") {
-            if let Ok(n) = v.parse::<i64>() {
-                params["points"] = json!(n);
-            }
-        }
-        if let Some(v) = get_val("Cutoff") {
-            if let Ok(n) = v.parse::<f64>() {
-                params["cutoff"] = json!(n);
-            }
+            params[key] = json!(raw);
         }
         for toggle in &self.snapshot.analysis.toggles {
             match toggle.label.as_str() {
                 "Subtract baseline" => params["subtract_baseline"] = json!(toggle.on),
                 "Detect negative peaks" => params["negative"] = json!(toggle.on),
                 "Refine peak centres" => params["refine"] = json!(toggle.on),
-                _ => {}
+                other => {
+                    let key = other.to_lowercase().replace(' ', "_");
+                    params[key] = json!(toggle.on);
+                }
             }
         }
         match self.rpc("analysis.run", params) {
@@ -2512,7 +2723,7 @@ line_width: 2.0,
             .unwrap_or_default()
     }
 
-    fn ensure_analysis_graph(&mut self) {
+    pub(crate) fn ensure_analysis_graph(&mut self) {
         if self.has_graph() {
             return;
         }
@@ -2570,6 +2781,14 @@ line_width: 2.0,
         res.badge = kind;
         res.run_label = "RUN NOW".into();
         res.provenance = "Provenance log updated · just now".into();
+        self.snapshot.analysis.session_badge = format!(
+            "{} results in session",
+            self.analysis_history.len().max(1)
+        );
+        self.snapshot.analysis.recipe_badge = format!(
+            "{} recipe",
+            self.snapshot.analysis.selected_tool.title
+        );
         let mut metrics = Vec::new();
         if let Some(obj) = summary.as_object() {
             for (k, v) in obj.iter().take(4) {
@@ -2617,22 +2836,44 @@ line_width: 2.0,
                 .map(|v| v.as_str().unwrap_or("").to_string())
                 .collect();
         }
+        let indexed = columns
+            .first()
+            .map(|c| c.trim() == "#")
+            .unwrap_or(false);
         for (i, row) in table.iter().skip(1).enumerate() {
             if let Some(cells) = row.as_array() {
-                let n = cells.first().and_then(|v| v.as_u64()).unwrap_or((i + 1) as u64) as u32;
-                let values: Vec<String> = cells
-                    .iter()
-                    .skip(1)
-                    .map(|v| match v {
-                        Value::String(s) => s.clone(),
-                        other => other.to_string(),
-                    })
-                    .collect();
+                let (n, values): (u32, Vec<String>) = if indexed {
+                    let n = cells
+                        .first()
+                        .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok())))
+                        .unwrap_or((i + 1) as u64) as u32;
+                    let values = cells
+                        .iter()
+                        .skip(1)
+                        .map(|v| match v {
+                            Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        })
+                        .collect();
+                    (n, values)
+                } else {
+                    let values = cells
+                        .iter()
+                        .map(|v| match v {
+                            Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        })
+                        .collect();
+                    ((i + 1) as u32, values)
+                };
                 rows_out.push(gm_bridge::AnalysisRow { n, values });
             }
         }
         if columns.is_empty() {
-            columns = vec!["Peak".into(), "X".into(), "Y".into(), "Height".into()];
+            columns = vec!["#".into(), "X".into(), "Y".into(), "Height".into()];
+        }
+        if !indexed && !columns.is_empty() {
+            // Keep the label column visible without an extra index header.
         }
         res.columns = columns;
         res.rows = rows_out;
@@ -2657,9 +2898,14 @@ line_width: 2.0,
                 })
                 .unwrap_or_default()
         };
-        if let Some(first) = curve_names.first() {
-            res.preview_curve = parse_pts(first);
-            res.curve_selector = first.clone();
+        let preferred = curve_names
+            .iter()
+            .find(|name| parse_pts(name).len() >= 2)
+            .cloned()
+            .or_else(|| curve_names.first().cloned());
+        if let Some(first) = preferred {
+            res.preview_curve = parse_pts(&first);
+            res.curve_selector = first;
         } else if !res.curve_selector.is_empty() {
             res.curve_selector.clear();
         }
@@ -2743,7 +2989,7 @@ line_width: 2.0,
         self.apply_analysis_result(&payload);
     }
 
-    fn add_curve_columns(
+    pub(crate) fn add_curve_columns(
         &mut self,
         curve_name: &str,
         xs: &[f64],
@@ -2805,6 +3051,7 @@ line_width: 2.0,
                 kind: "Float64".into(),
                 has_formula: false,
                 width: 122.0,
+                ..Default::default()
             });
             let y_idx = ws.columns.len();
             ws.columns.push(Column {
@@ -2815,6 +3062,7 @@ line_width: 2.0,
                 kind: "Float64".into(),
                 has_formula: false,
                 width: 122.0,
+                ..Default::default()
             });
             for (i, row) in ws.rows.iter_mut().enumerate() {
                 while row.cells.len() < ws.columns.len() {
@@ -2857,15 +3105,155 @@ line_width: 2.0,
     }
 
     pub(crate) fn analysis_add_columns(&mut self, cx: &mut Context<Self>) {
-        let Some(_result) = self.last_analysis.clone() else {
+        let Some(result) = self.last_analysis.clone() else {
             self.notify_error("Run an analysis before adding columns", cx);
             return;
         };
+        let (target_book, target_sheet) = self.resolved_analysis_sheet();
+        // Peak tables carry several numeric fields per peak; add them all so
+        // adding columns is not lossy.
+        let peaks_table = result
+            .get("tables")
+            .and_then(|t| t.get("Peaks"))
+            .and_then(Value::as_array)
+            .cloned();
+        let tool = result.get("tool").and_then(Value::as_str).unwrap_or("");
+        if matches!(tool, "peaks" | "peak" | "peak_analysis") {
+            if let Some(table) = peaks_table {
+                if let Some(header) = table.first().and_then(Value::as_array) {
+                    let headers: Vec<String> = header
+                        .iter()
+                        .map(|v| v.as_str().unwrap_or("").to_string())
+                        .collect();
+                    let mut mapping = serde_json::Map::new();
+                    let mut added_names = Vec::new();
+                    for (ci, name) in headers.iter().enumerate() {
+                        if ci == 0 || name.trim().is_empty() {
+                            continue;
+                        }
+                        let mut values = Vec::new();
+                        let mut numeric = true;
+                        for row in table.iter().skip(1) {
+                            let text = row
+                                .as_array()
+                                .and_then(|r| r.get(ci))
+                                .map(|v| match v {
+                                    Value::String(s) => s.clone(),
+                                    other => other.to_string(),
+                                })
+                                .unwrap_or_default();
+                            match text.trim().parse::<f64>() {
+                                Ok(v) if v.is_finite() => values.push(v),
+                                _ => {
+                                    numeric = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if !numeric || values.is_empty() {
+                            continue;
+                        }
+                        let clean: String = name
+                            .chars()
+                            .map(|c| if c.is_alphanumeric() || c == '_' { c } else { '_' })
+                            .collect();
+                        let col_name = if clean.eq_ignore_ascii_case("x") {
+                            "Peaks_X".to_string()
+                        } else if clean.eq_ignore_ascii_case("y") {
+                            "Peaks_Y".to_string()
+                        } else {
+                            format!("Peaks_{clean}")
+                        };
+                        mapping.insert(
+                            col_name.clone(),
+                            json!({
+                                "y": values,
+                                "role": if col_name == "Peaks_X" { "X" } else { "Y" },
+                            }),
+                        );
+                        added_names.push(col_name);
+                    }
+                    if !mapping.is_empty() {
+                        self.push_undo();
+                        let target_is_current = target_book == self.snapshot.worksheet.book
+                            && target_sheet == self.snapshot.worksheet.sheet;
+                        let sheet_label = format!("{target_book}/{target_sheet}");
+                        let rpc_result = self.rpc(
+                            "analysis.add_columns",
+                            json!({"sheet": sheet_label, "columns": mapping.clone()}),
+                        );
+                        if let Err(err) = rpc_result {
+                            self.notify_error(format!("Add columns failed: {err}"), cx);
+                            return;
+                        }
+                        if target_is_current {
+                            for (col_name, payload) in &mapping {
+                                let values: Vec<f64> = payload
+                                    .get("y")
+                                    .and_then(Value::as_array)
+                                    .map(|arr| {
+                                        arr.iter().filter_map(Value::as_f64).collect()
+                                    })
+                                    .unwrap_or_default();
+                                let role = payload
+                                    .get("role")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("Y");
+                                let idx = self.snapshot.worksheet.columns.len();
+                                self.snapshot.worksheet.columns.push(Column {
+                                    letter: crate::actions::column_letter_pub(idx),
+                                    name: col_name.clone(),
+                                    role: role.into(),
+                                    units: String::new(),
+                                    kind: "Float64".into(),
+                                    has_formula: false,
+                                    width: 122.0,
+                                    ..Default::default()
+                                });
+                                let needed = self.snapshot.worksheet.rows.len().max(values.len());
+                                while self.snapshot.worksheet.rows.len() < needed {
+                                    let index = (self.snapshot.worksheet.rows.len() + 1) as u32;
+                                    let width = self.snapshot.worksheet.columns.len();
+                                    self.snapshot.worksheet.rows.push(gm_bridge::Row {
+                                        index,
+                                        cells: vec![String::new(); width],
+                                        note: String::new(),
+                                    });
+                                }
+                                let width = self.snapshot.worksheet.columns.len();
+                                for (i, row) in self.snapshot.worksheet.rows.iter_mut().enumerate() {
+                                    while row.cells.len() < width {
+                                        row.cells.push(String::new());
+                                    }
+                                    if let Some(v) = values.get(i) {
+                                        row.cells[idx] = format!("{v:.4}");
+                                    }
+                                }
+                            }
+                            self.snapshot.worksheet.total_rows = self
+                                .snapshot
+                                .worksheet
+                                .total_rows
+                                .max(self.snapshot.worksheet.rows.len() as u32);
+                            self.worksheet_recompute_counts();
+                            self.refresh_sheet_cache();
+                            self.project_sheet_size_sync();
+                        }
+                        self.mark_dirty();
+                        self.status_message = Some(format!(
+                            "Added {} to {target_book} / {target_sheet}",
+                            added_names.join(", ")
+                        ));
+                        cx.notify();
+                        return;
+                    }
+                }
+            }
+        }
         let Some((curve_name, xs, ys)) = self.selected_analysis_curve() else {
             self.notify_error("Run an analysis that produces a curve first", cx);
             return;
         };
-        let (target_book, target_sheet) = self.resolved_analysis_sheet();
         self.push_undo();
         let (x_name, y_name) =
             self.add_curve_columns(&curve_name, &xs, &ys, &target_book, &target_sheet);
@@ -2881,10 +3269,25 @@ line_width: 2.0,
             self.notify_error("Run an analysis before plotting", cx);
             return;
         };
-        let Some((curve_name, xs, ys)) = self.selected_analysis_curve() else {
+        let Some((mut curve_name, mut xs, mut ys)) = self.selected_analysis_curve() else {
             self.notify_error("Run an analysis that produces a curve first", cx);
             return;
         };
+        if xs.len() < 2 || ys.len() < 2 {
+            let curves = self
+                .last_analysis
+                .as_ref()
+                .map(analysis_curves)
+                .unwrap_or_default();
+            if let Some((name, cx_vals, cy_vals)) = curves
+                .into_iter()
+                .find(|(_, a, b)| a.len() >= 2 && b.len() >= 2)
+            {
+                curve_name = name;
+                xs = cx_vals;
+                ys = cy_vals;
+            }
+        }
         let points: Vec<[f64; 2]> = xs
             .iter()
             .zip(ys.iter())
@@ -2942,6 +3345,12 @@ line_width: 2.0,
         }
         self.sync_figures();
         self.mark_dirty();
+        let plot_color = self
+            .active_figure()
+            .plots
+            .last()
+            .map(|p| p.color.clone())
+            .unwrap_or_else(|| "0C8C93".into());
         self.bridge_best_effort(
             "analysis.plot_curve",
             json!({
@@ -2949,7 +3358,12 @@ line_width: 2.0,
                 "x": x_name,
                 "y": y_name,
                 "legend": curve_name,
+                "x_label": x_name,
+                "y_label": y_name,
                 "layer_name": layer_name.unwrap_or_default(),
+                "style": "line",
+                "symbol": "",
+                "color": plot_color,
             }),
         );
         self.workspace = Workspace::Figure;
@@ -2982,7 +3396,14 @@ line_width: 2.0,
         self.sync_figures();
         self.bridge_best_effort(
             "analysis.annotate",
-            json!({"text": text, "x": x, "y": y}),
+            json!({
+                "text": text,
+                "x": x,
+                "y": y,
+                "bold": true,
+                "leader": true,
+                "color": self.active_figure().annotation.color,
+            }),
         );
         self.mark_dirty();
         self.workspace = Workspace::Figure;
@@ -3014,15 +3435,22 @@ line_width: 2.0,
 
     pub(crate) fn write_analysis_table(&mut self, path: &str, cx: &mut Context<Self>) {
         let res = self.snapshot.analysis.results.clone();
+        let indexed = res
+            .columns
+            .first()
+            .map(|c| c.trim() == "#")
+            .unwrap_or(false);
         let mut text = String::new();
         text.push_str(&res.columns.join(","));
         text.push('\n');
         for row in &res.rows {
-            text.push_str(&row.n.to_string());
-            for value in &row.values {
-                text.push(',');
-                text.push_str(value);
+            if indexed {
+                text.push_str(&row.n.to_string());
+                if !row.values.is_empty() {
+                    text.push(',');
+                }
             }
+            text.push_str(&row.values.join(","));
             text.push('\n');
         }
         match std::fs::write(path, text) {
@@ -3209,6 +3637,7 @@ impl GraphMatrixApp {
                         obj.remove("event_id");
                         obj.remove("action");
                     }
+                    self.toast = None;
                     let outcome = self.handle_ipc_ui_action(&action, &params, window, cx);
                     let payload = match outcome {
                         Ok(result) => json!({"id": id, "ok": true, "result": result}),
@@ -3321,6 +3750,7 @@ impl GraphMatrixApp {
                 "ui_zoom": self.prefs.ui_zoom,
                 "discard_warnings": self.prefs.discard_warnings,
                 "canvas_theme": self.prefs.canvas_theme,
+                "plot_theme": self.prefs.plot_theme,
                 "show_readout": self.prefs.show_readout,
                 "legend_bg_opacity": self.prefs.legend_bg_opacity,
             },
@@ -3477,6 +3907,44 @@ impl GraphMatrixApp {
                     return Err("no modal is open".into());
                 }
                 self.submit_current_modal(cx);
+                Ok(self.ui_state_json())
+            }
+            "shortcuts.reload" => {
+                self.shortcut_overrides = crate::actions::load_shortcut_overrides();
+                Ok(self.ui_state_json())
+            }
+            "list_shortcuts" => {
+                let entries: Vec<Value> = crate::actions::shortcut_defaults()
+                    .into_iter()
+                    .map(|(action_id, defaults)| {
+                        let shortcuts = self.effective_shortcuts(action_id);
+                        json!({
+                            "action_id": action_id,
+                            "shortcuts": shortcuts,
+                            "defaults": defaults,
+                            "customized": shortcuts != defaults,
+                        })
+                    })
+                    .collect();
+                Ok(json!({"shortcuts": entries}))
+            }
+            "set_shortcut" | "reset_shortcut" => {
+                let action_id = param_str("action_id").unwrap_or_default();
+                if action == "reset_shortcut" {
+                    if action_id.is_empty() {
+                        self.shortcut_overrides.clear();
+                    } else {
+                        self.shortcut_overrides.remove(&action_id);
+                    }
+                } else {
+                    let shortcut = param_str("shortcut").unwrap_or_default();
+                    if shortcut.trim().is_empty() {
+                        self.shortcut_overrides.insert(action_id.clone(), String::new());
+                    } else {
+                        self.shortcut_overrides.insert(action_id.clone(), shortcut);
+                    }
+                }
+                crate::actions::save_shortcut_overrides(&self.shortcut_overrides);
                 Ok(self.ui_state_json())
             }
             "close_modal" => {

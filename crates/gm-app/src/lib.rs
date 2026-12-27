@@ -303,6 +303,7 @@ pub const COLOR_PRESETS: [&str; 8] = [
 pub enum ColorTarget {
     Plot(usize),
     Annotation,
+    Axis,
 }
 
 #[derive(Clone, Debug)]
@@ -595,6 +596,7 @@ pub enum FormAction {
     InsertRowsCount,
     AddHRefLine,
     AddVRefLine,
+    AxisWidth,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -604,6 +606,7 @@ pub enum ConfirmAction {
     ClearRecent,
     NewProject,
     OpenPath(String),
+    RemoveLayer,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -616,6 +619,7 @@ pub struct Preferences {
     pub discard_warnings: bool,
     pub export_dir: String,
     pub canvas_theme: String,
+    pub plot_theme: String,
     pub show_readout: bool,
     pub legend_bg_opacity: f64,
     pub color_slots: Vec<String>,
@@ -631,6 +635,7 @@ impl Default for Preferences {
             discard_warnings: true,
             export_dir: String::new(),
             canvas_theme: "classic-dark".into(),
+            plot_theme: "Precision Instrument".into(),
             show_readout: false,
             legend_bg_opacity: 0.8,
             color_slots: vec![String::new(); 10],
@@ -743,6 +748,7 @@ pub struct GraphMatrixApp {
     pub console_filter: String,
     pub fig_sections: [bool; 6],
     pub prefs: Preferences,
+    pub shortcut_overrides: HashMap<String, String>,
     pub toast: Option<(String, bool)>,
     pub context_menu: Option<ContextMenu>,
     pub quick_settings: Option<QuickSettings>,
@@ -853,6 +859,7 @@ impl GraphMatrixApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let mut snapshot = snapshot;
         let empty_figure = snapshot.figure.clone();
         let mut figures: Vec<Figure> = Vec::new();
         if !snapshot.project.graphs.is_empty() {
@@ -884,10 +891,27 @@ impl GraphMatrixApp {
             recent_projects.insert(0, opened_path);
             recent_projects.truncate(5);
         }
+        let recent_rows: Vec<gm_bridge::Recent> = recent_projects
+            .iter()
+            .map(|p| gm_bridge::Recent {
+                name: std::path::Path::new(p)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(p)
+                    .to_string(),
+                path: p.clone(),
+                when: "Recent".into(),
+                open: p == &snapshot.project.path,
+                icon: "chart-spline".into(),
+            })
+            .collect();
+        if snapshot.explorer.recent.is_empty() && !recent_rows.is_empty() {
+            snapshot.explorer.recent = recent_rows.clone();
+            snapshot.project.recent = recent_rows;
+        }
         let show_welcome = figures.is_empty()
             && snapshot.project.path.trim().is_empty()
             && options.workspace.is_none();
-        let mut snapshot = snapshot;
         for row in snapshot.explorer.tree.iter_mut() {
             row.expanded = true;
         }
@@ -914,6 +938,8 @@ impl GraphMatrixApp {
         let export_format = options.format.unwrap_or(0).min(5);
         let prefs = crate::actions::load_preferences();
         let default_show_readout = prefs.show_readout;
+        let shortcut_overrides = crate::actions::load_shortcut_overrides();
+        let timeline_selected = snapshot.timeline.selected.number.to_string();
         let mut available_fonts = cx.text_system().all_font_names();
         available_fonts.sort_by_key(|name| name.to_lowercase());
         available_fonts.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
@@ -968,7 +994,7 @@ impl GraphMatrixApp {
             analysis_history: Vec::new(),
             last_analysis: None,
             selected_script: None,
-            timeline_selected: "18".into(),
+            timeline_selected,
             explorer_selected_kind: "sheet".into(),
             explorer_selected_name: "Sheet1".into(),
             explorer_filter: String::new(),
@@ -976,6 +1002,7 @@ impl GraphMatrixApp {
             console_filter: String::new(),
             fig_sections: [true, true, true, true, true, true],
             prefs,
+            shortcut_overrides,
             toast: None,
             context_menu: None,
             quick_settings: None,
@@ -1077,6 +1104,12 @@ impl GraphMatrixApp {
                 fig.dpi = dpi.round() as u32;
             }
         }
+        if ex.match_aspect {
+            let base = self.active_figure();
+            if base.width_mm > 0.0 && base.height_mm > 0.0 && fig.width_mm > 0.0 {
+                fig.height_mm = (fig.width_mm * base.height_mm / base.width_mm * 1000.0).round() / 1000.0;
+            }
+        }
         fig.show_grid = ex.include_grid;
         if ex.white_print {
             fig.paper_label = format!(
@@ -1170,7 +1203,7 @@ impl GraphMatrixApp {
         let ch = event.keystroke.key_char.as_deref();
         if self.input_active {
             if self.modal.is_some() {
-                if key == "escape" || matches!(key, "tab" | "up" | "down") {
+                if key == "escape" || key == "enter" || matches!(key, "tab" | "up" | "down") {
                     self.handle_modal_key(key, mods, ch, cx);
                 }
                 return;
@@ -1220,7 +1253,7 @@ impl GraphMatrixApp {
                         self.cancel_edit();
                         cx.notify();
                     }
-                    "tab" => {
+                    "enter" | "tab" => {
                         self.handle_inline_key("enter", mods, ch, cx);
                     }
                     _ => {}
@@ -1311,9 +1344,17 @@ impl GraphMatrixApp {
             }
             return;
         }
+        if mods.platform || mods.control || mods.alt {
+            let combo = crate::actions::canonical_combo(key, &mods);
+            if let Some(action_id) = self.shortcut_action_for(&combo) {
+                if self.apply_shortcut_action(action_id, cx) {
+                    return;
+                }
+            }
+        }
         if mods.platform || mods.control {
             let handled = match key {
-                "k" => {
+                "k" if self.shortcut_matches("tools.palette", "Ctrl+K") => {
                     if mods.shift {
                         self.apply_act(Act::ShowShortcuts, cx);
                     } else {
@@ -1324,12 +1365,14 @@ impl GraphMatrixApp {
                 "s" => {
                     if mods.shift {
                         self.apply_act(Act::SaveProjectAs, cx);
-                    } else {
+                    } else if self.shortcut_matches("file.save", "Ctrl+S") {
                         self.apply_act(Act::SaveProject, cx);
+                    } else {
+                        return;
                     }
                     true
                 }
-                "o" => {
+                "o" if self.shortcut_matches("file.open", "Ctrl+O") => {
                     self.apply_act(Act::OpenProject, cx);
                     true
                 }
@@ -1347,23 +1390,29 @@ impl GraphMatrixApp {
                     self.apply_act(Act::NewProject, cx);
                     true
                 }
-                "e" => {
+                "e" if self.shortcut_matches("export.graph", "Ctrl+E") => {
                     self.apply_act(Act::OpenExport, cx);
                     true
                 }
-                "," => {
+                "," if self.shortcut_matches("tools.preferences", "Ctrl+,") => {
                     self.apply_act(Act::ShowPreferences, cx);
                     true
                 }
                 "z" => {
                     if mods.shift {
-                        self.apply_act(Act::Redo, cx);
-                    } else {
+                        if self.shortcut_matches("edit.redo", "Ctrl+Shift+Z") {
+                            self.apply_act(Act::Redo, cx);
+                        } else {
+                            return;
+                        }
+                    } else if self.shortcut_matches("edit.undo", "Ctrl+Z") {
                         self.apply_act(Act::Undo, cx);
+                    } else {
+                        return;
                     }
                     true
                 }
-                "y" => {
+                "y" if self.shortcut_matches("edit.redo", "Ctrl+Y") => {
                     self.apply_act(Act::Redo, cx);
                     true
                 }
@@ -1475,7 +1524,59 @@ impl GraphMatrixApp {
                 _ => (row, col),
             };
             if new_row != row || new_col != col {
-                self.select_cell(new_row, new_col, cx);
+                if mods.shift {
+                    let sel = &mut self.snapshot.worksheet.selection;
+                    let anchor_row = sel.row_start.max(1).min(max_row);
+                    let anchor_col = sel.col_start.min(max_col);
+                    sel.row_start = anchor_row.min(new_row);
+                    sel.row_end = anchor_row.max(new_row);
+                    sel.col_start = anchor_col.min(new_col);
+                    sel.col_end = anchor_col.max(new_col);
+                    sel.active_row = new_row;
+                    sel.active_col = new_col;
+                    sel.column_selection = false;
+                    sel.selected_columns.clear();
+                    let ws = &mut self.snapshot.worksheet;
+                    ws.active_cell = format!(
+                        "{}{}",
+                        crate::actions::column_letter_pub(new_col as usize),
+                        new_row
+                    );
+                    if let Some(r) = ws.rows.iter().find(|r| r.index == new_row) {
+                        if let Some(v) = r.cells.get(new_col as usize) {
+                            ws.formula_value = v.clone();
+                            ws.formula_text = v.clone();
+                        }
+                    }
+                    self.status_message = Some(format!(
+                        "Range {}{}:{}{} selected",
+                        crate::actions::column_letter_pub(anchor_col as usize),
+                        anchor_row,
+                        crate::actions::column_letter_pub(new_col as usize),
+                        new_row
+                    ));
+                    let sel_copy = self.snapshot.worksheet.selection.clone();
+                    let sheet = format!(
+                        "{}/{}",
+                        self.snapshot.worksheet.book, self.snapshot.worksheet.sheet
+                    );
+                    self.bridge_best_effort(
+                        "worksheet.select",
+                        serde_json::json!({
+                            "sheet": sheet,
+                            "row_start": sel_copy.row_start,
+                            "row_end": sel_copy.row_end,
+                            "col_start": sel_copy.col_start,
+                            "col_end": sel_copy.col_end,
+                            "active_row": sel_copy.active_row,
+                            "active_col": sel_copy.active_col,
+                            "column_selection": sel_copy.column_selection,
+                            "selected_columns": sel_copy.selected_columns,
+                        }),
+                    );
+                } else {
+                    self.select_cell(new_row, new_col, cx);
+                }
                 self.ensure_worksheet_selection_visible(new_row, new_col);
             }
             return;
@@ -1827,6 +1928,103 @@ impl GraphMatrixApp {
         cx.notify();
     }
 
+    pub fn paper_right_click(
+        &mut self,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if self.export_open || !self.has_graph() {
+            return;
+        }
+        let scale = gm_ui::ui_scale();
+        let win_x = event.position.x.to_f64() as f32 / scale;
+        let win_y = event.position.y.to_f64() as f32 / scale;
+        if !self.pointer_over_paper(win_x, win_y) {
+            return;
+        }
+        let z = self.page_scale();
+        let local_x = (win_x - self.paper_origin.0) / z;
+        let local_y = (win_y - self.paper_origin.1) / z;
+        let display = self.display_figure();
+        let layout = gm_figure::FigureLayout::compute(&display);
+        let plot = layout.plot;
+        let near_x_axis = local_x >= plot.x - 6.0
+            && local_x <= plot.right() + 14.0
+            && local_y >= plot.bottom() - 12.0
+            && local_y <= plot.bottom() + 36.0;
+        let near_y_axis = display.show_y_axis
+            && local_x >= plot.x - 52.0
+            && local_x <= plot.x + 12.0
+            && local_y >= plot.y - 12.0
+            && local_y <= plot.bottom() + 12.0;
+        if !near_x_axis && !near_y_axis {
+            return;
+        }
+        let fig = self.active_figure();
+        let current_style = if fig.axis_style.eq_ignore_ascii_case("box") {
+            "Full closed rectangle"
+        } else {
+            "L-shape only"
+        };
+        let current_ticks = match fig.tick_direction.to_ascii_lowercase().as_str() {
+            "in" => "Inward",
+            "inout" => "In/out",
+            _ => "Outward",
+        };
+        self.quick_settings = None;
+        self.open_menu = None;
+        self.context_menu = Some(ContextMenu {
+            x: win_x,
+            y: win_y,
+            title: format!("Axes · {current_style} · ticks {current_ticks}"),
+            items: vec![
+                ContextMenuItem {
+                    label: "Border style: L-shape only".into(),
+                    action: Some("fig.axis_style_l".into()),
+                    shortcut: None,
+                    danger: false,
+                },
+                ContextMenuItem {
+                    label: "Border style: Full closed rectangle".into(),
+                    action: Some("fig.axis_style_box".into()),
+                    shortcut: None,
+                    danger: false,
+                },
+                ContextMenuItem {
+                    label: "Axis colour…".into(),
+                    action: Some("fig.axis_color".into()),
+                    shortcut: None,
+                    danger: false,
+                },
+                ContextMenuItem {
+                    label: "Axis thickness…".into(),
+                    action: Some("fig.axis_width".into()),
+                    shortcut: None,
+                    danger: false,
+                },
+                ContextMenuItem {
+                    label: "Tick direction: Outward".into(),
+                    action: Some("fig.tick_direction_out".into()),
+                    shortcut: None,
+                    danger: false,
+                },
+                ContextMenuItem {
+                    label: "Tick direction: Inward".into(),
+                    action: Some("fig.tick_direction_in".into()),
+                    shortcut: None,
+                    danger: false,
+                },
+                ContextMenuItem {
+                    label: "Tick direction: In/out".into(),
+                    action: Some("fig.tick_direction_inout".into()),
+                    shortcut: None,
+                    danger: false,
+                },
+            ],
+        });
+        cx.notify();
+    }
+
     pub fn paper_mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
         if self.export_open {
             return;
@@ -2042,6 +2240,9 @@ impl Render for GraphMatrixApp {
         }
         if self.font_picker.is_some() {
             root = root.child(self.render_font_picker_overlay(window, cx));
+        }
+        if let Some((message, is_error)) = self.toast.clone() {
+            root = root.child(self.render_toast_overlay(message, is_error, cx));
         }
         root
     }

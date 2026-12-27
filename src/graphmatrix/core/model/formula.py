@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import math
+import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -137,8 +138,38 @@ def evaluate_column_formula(
             env[column.name] = data
             env[f"C{index + 1}"] = data  # positional alias
             env[_column_letter(index)] = data  # spreadsheet column letter
+        # Spreadsheet-style absolute cell references such as A5 / $B$12.
+        for match in re.finditer(
+            r"(?<![A-Za-z0-9_])(\$?[A-Za-z]{1,3}\$?[0-9]+)", expression
+        ):
+            token = match.group(1)
+            clean = token.replace("$", "").upper()
+            if clean in env:
+                continue
+            parts = re.match(r"([A-Z]+)([0-9]+)$", clean)
+            if not parts:
+                continue
+            letters, digits = parts.groups()
+            col_idx = 0
+            for ch in letters:
+                col_idx = col_idx * 26 + (ord(ch) - 64)
+            col_idx -= 1
+            row_idx = int(digits) - 1
+            value = float("nan")
+            if 0 <= col_idx < len(sheet.columns):
+                arr = sheet.columns[col_idx].float_data()
+                if 0 <= row_idx < arr.size:
+                    value = float(arr[row_idx])
+            env[token] = value
+            env[clean] = value
     env.update(variables or {})
     env["n"] = n
+
+    # Resolve cell-reference tokens that were not matched by the scan above
+    # (for example when variables supplied them).
+    for token in re.findall(r"\b[A-Za-z]{1,3}[0-9]+\b", expression):
+        if token not in env and token.upper() in env:
+            env[token] = env[token.upper()]
 
     for name in {n_ for n_ in ast.walk(tree) if isinstance(n_, ast.Name)}:
         if name.id not in env:
@@ -152,6 +183,27 @@ def evaluate_column_formula(
     if array.size != n:
         raise FormulaError(f"formula returned {array.size} values for {n} rows")
     return array
+
+
+def evaluate_cell_formula(
+    sheet: Worksheet,
+    expression: str,
+    row: int,
+) -> float:
+    """Evaluate a spreadsheet formula for one cell on ``row`` (0-based).
+
+    Bare column names/letters refer to that row's values; explicit references
+    such as ``A5`` refer to that exact cell.
+    """
+    variables: dict[str, Any] = {}
+    for index, column in enumerate(sheet.columns):
+        arr = column.float_data()
+        value = float(arr[row]) if 0 <= row < arr.size else float("nan")
+        variables[column.name] = value
+        variables[f"C{index + 1}"] = value
+        variables[_column_letter(index)] = value
+    values = evaluate_column_formula(sheet, expression, 1, variables=variables)
+    return float(values[0])
 
 
 def generate_values(

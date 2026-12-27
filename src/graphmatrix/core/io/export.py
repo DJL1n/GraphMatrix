@@ -268,7 +268,8 @@ def _apply_theme(
     fig.patch.set_facecolor(bg)
     for ax in fig.axes:
         ax.set_facecolor(bg)
-        ax.tick_params(colors=fg)
+        axis_tick_color = getattr(ax, "_gm_axis_color", fg)
+        ax.tick_params(colors=axis_tick_color)
         for axis in (ax.xaxis, ax.yaxis):
             if axis.label is not None:
                 custom = getattr(axis.label, "_gm_custom_color", None)
@@ -276,7 +277,8 @@ def _apply_theme(
         if ax.title is not None:
             ax.title.set_color(fg)
         for spine in ax.spines.values():
-            spine.set_color(fg)
+            custom = getattr(spine, "_gm_custom_color", None)
+            spine.set_color(custom or fg)
         if show_grid:
             ax.grid(True, alpha=grid_alpha, color=fg)
         else:
@@ -385,11 +387,15 @@ def _render_figure(
         for plot_index, (spec, data) in enumerate(
             zip(layer.plots, series, strict=False)
         ):
+            if getattr(spec, "hidden", False):
+                continue
             # Every band of a stacked-line figure is another curve, so the
             # bands take the palette colours one after the other.
             color = spec.color or series_color(
                 (panel_index if stack_line else 0) + plot_index
             )
+            if color and not str(color).startswith("#"):
+                color = f"#{color}"
             _z_label = (
                 getattr(layer, "z_label", "") or getattr(data, "z_label", "") or "Value"
             )
@@ -486,10 +492,28 @@ def _render_figure(
             ax_left.minorticks_on()
             if ax_right is not None:
                 ax_right.minorticks_on()
+        axis_style = str(getattr(layer, "axis_style", "l") or "l")
+        axis_color = str(getattr(layer, "axis_color", "") or "").strip()
+        if axis_color and not axis_color.startswith("#"):
+            axis_color = f"#{axis_color}"
+        try:
+            axis_width = float(getattr(layer, "axis_width", 1.4) or 1.4)
+        except (TypeError, ValueError):
+            axis_width = 1.4
         for _ax in (ax_left, ax_right):
             if _ax is None:
                 continue
             _ax.tick_params(which="both", direction=direction)
+            if axis_color:
+                _ax._gm_axis_color = axis_color
+            for _name, _spine in _ax.spines.items():
+                if axis_color:
+                    _spine.set_color(axis_color)
+                    _spine._gm_custom_color = axis_color
+                _spine.set_linewidth(axis_width * factor)
+                if axis_style != "box" and _name in ("top", "right"):
+                    _spine.set_alpha(0.35)
+                    _spine.set_linewidth(max(0.5, axis_width * 0.6) * factor)
 
         if not getattr(layer, "show_y_axis", True):
             ax_left.tick_params(axis="y", which="both", left=False, labelleft=False)
@@ -633,8 +657,25 @@ def _render_figure(
             "ha": "left",
             "va": "top",
         }
+        if getattr(annotation, "bold", False):
+            common["fontweight"] = "bold"
+        leader = bool(getattr(annotation, "leader", False))
+        lx = getattr(annotation, "leader_x", None)
+        ly = getattr(annotation, "leader_y", None)
+        if leader and lx is None:
+            leader = False
         if hasattr(axes[0], "get_proj"):
             axes[0].text2D(annotation.x, annotation.y, annotation.text, **common)
+        elif leader:
+            axes[0].annotate(
+                annotation.text,
+                xy=(float(lx), float(ly if ly is not None else annotation.y)),
+                xytext=(annotation.x, annotation.y),
+                xycoords="axes fraction",
+                textcoords="axes fraction",
+                arrowprops={"arrowstyle": "-", "color": annotation.color, "lw": 1.0},
+                **common,
+            )
         else:
             axes[0].text(annotation.x, annotation.y, annotation.text, **common)
 
@@ -1094,6 +1135,13 @@ def _draw(
     if y_offset:
         y = np.asarray(y, dtype=float) + y_offset
     ls = _linestyle(getattr(spec, "line_style", "solid"))
+    if (
+        getattr(spec, "fill", False)
+        and style not in Z_STYLES
+        and style is not PlotStyle.AREA
+    ):
+        with contextlib.suppress(Exception):
+            ax.fill_between(x, y, alpha=0.12, color=color)
 
     if style in Z_STYLES:
         render_xyz_mpl(

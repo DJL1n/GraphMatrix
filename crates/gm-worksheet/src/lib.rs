@@ -1162,7 +1162,22 @@ pub fn render_inspector_with_focus(
                         .text_size(px(10.0))
                         .font_weight(FontWeight(600.0))
                         .text_color(th.accent_text())
-                        .child("B · SIGNAL"),
+                        .child({
+                            let letter = w
+                                .columns
+                                .get(w.selection.active_col as usize)
+                                .map(|c| c.letter.clone())
+                                .unwrap_or_else(|| "A".into());
+                            let name = if p.name.trim().is_empty() {
+                                w.columns
+                                    .get(w.selection.active_col as usize)
+                                    .map(|c| c.name.clone())
+                                    .unwrap_or_else(|| "COLUMN".into())
+                            } else {
+                                p.name.clone()
+                            };
+                            format!("{} · {}", letter, name.to_uppercase())
+                        }),
                 )
                 .child(div().flex_1())
                 .child(
@@ -1211,7 +1226,10 @@ pub fn render_inspector_with_focus(
                         .py(px(4.0))
                         .child(icon("sparkles", 12.0, th.text_tertiary()))
                         .child(one_line(
-                            "Sandboxed NumPy · broadcasts over A1:A240",
+                            format!(
+                                "Sandboxed NumPy · broadcasts over A1:A{}",
+                                w.total_rows.max(1)
+                            ),
                             10.0,
                             400.0,
                             th.text_tertiary(),

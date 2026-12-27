@@ -684,8 +684,12 @@ fn results_panel(analysis: &Analysis, th: Theme, dispatch: &ActionDispatch) -> D
         .flex_row()
         .items_center()
         .px(px(10.0));
+    let indexed = res
+        .columns
+        .first()
+        .map(|c| c.trim() == "#")
+        .unwrap_or(false);
     for (i, col) in res.columns.iter().enumerate() {
-        let flex = if i == 0 { 0.0 } else { 1.0 };
         let mut cell = div()
             .flex()
             .items_center()
@@ -694,13 +698,11 @@ fn results_panel(analysis: &Analysis, th: Theme, dispatch: &ActionDispatch) -> D
             .font_weight(FontWeight(700.0))
             .text_color(th.text_tertiary())
             .whitespace_nowrap();
-        cell = if i == 0 {
-            cell.w(px(26.0))
-                .child(format!("{}", col.chars().next().unwrap_or('#')))
+        cell = if indexed && i == 0 {
+            cell.w(px(26.0)).child("#")
         } else {
             cell.flex_1().child(col.clone())
         };
-        let _ = flex;
         head = head.child(cell);
     }
     head = head.child(div().w(px(30.0)));
@@ -731,12 +733,14 @@ fn results_panel(analysis: &Analysis, th: Theme, dispatch: &ActionDispatch) -> D
         if selected {
             r = r.bg(th.accent_soft());
         }
-        r = r.child(
-            div()
-                .w(px(26.0))
-                .font_weight(FontWeight(if selected { 700.0 } else { 400.0 }))
-                .child(format!("{}", row.n)),
-        );
+        if indexed {
+            r = r.child(
+                div()
+                    .w(px(26.0))
+                    .font_weight(FontWeight(if selected { 700.0 } else { 400.0 }))
+                    .child(format!("{}", row.n)),
+            );
+        }
         for value in &row.values {
             r = r.child(
                 div()

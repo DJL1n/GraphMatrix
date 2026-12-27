@@ -67,6 +67,8 @@ pub struct GraphRef {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SheetRef {
     #[serde(default)]
+    pub book: String,
+    #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub rows: u32,
@@ -134,6 +136,22 @@ fn default_plot_symbol_size() -> f64 {
 
 fn default_plot_line_style() -> String {
     "solid".into()
+}
+
+fn default_tick_direction() -> String {
+    "out".into()
+}
+
+fn default_axis_style() -> String {
+    "l".into()
+}
+
+fn default_axis_width() -> f64 {
+    1.4
+}
+
+fn default_layer_count() -> u32 {
+    1
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -210,10 +228,20 @@ pub struct Figure {
     pub show_minor_ticks: bool,
     #[serde(default)]
     pub show_y_axis: bool,
+    #[serde(default = "default_tick_direction")]
+    pub tick_direction: String,
+    #[serde(default = "default_axis_style")]
+    pub axis_style: String,
+    #[serde(default)]
+    pub axis_color: String,
+    #[serde(default = "default_axis_width")]
+    pub axis_width: f64,
     #[serde(default)]
     pub annotation: Annotation,
     #[serde(default)]
     pub layer_name: String,
+    #[serde(default = "default_layer_count")]
+    pub layer_count: u32,
     #[serde(default)]
     pub plots: Vec<Plot>,
     #[serde(default)]
@@ -389,6 +417,22 @@ pub struct Column {
     pub has_formula: bool,
     #[serde(default)]
     pub width: f32,
+    #[serde(default = "default_column_decimals")]
+    pub decimals: String,
+    #[serde(default)]
+    pub comment: String,
+    #[serde(default)]
+    pub fill_start: String,
+    #[serde(default)]
+    pub fill_stop: String,
+    #[serde(default)]
+    pub fill_step: String,
+    #[serde(default)]
+    pub formula: String,
+}
+
+fn default_column_decimals() -> String {
+    "4".into()
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -717,6 +761,8 @@ pub struct ScriptCard {
     pub active: bool,
     #[serde(default)]
     pub playable: bool,
+    #[serde(default)]
+    pub path: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -791,6 +837,10 @@ pub enum ConsoleBlock {
         footer: String,
     },
     Success {
+        #[serde(default)]
+        text: String,
+    },
+    Error {
         #[serde(default)]
         text: String,
     },

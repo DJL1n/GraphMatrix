@@ -742,7 +742,14 @@ impl GraphMatrixApp {
                                     .font_family(FONT_SANS)
                                     .text_size(px(9.5))
                                     .text_color(th.text_tertiary())
-                                    .child("3 columns · 712 values"),
+                                    .child(format!(
+                                    "{} columns · {} values",
+                                    obj.columns.len(),
+                                    obj.columns
+                                        .iter()
+                                        .filter_map(|c| c.values.parse::<u64>().ok())
+                                        .sum::<u64>()
+                                )),
                             ),
                     )
                     .child(columns_table)

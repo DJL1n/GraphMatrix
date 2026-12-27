@@ -198,6 +198,10 @@ def build() -> dict:
         "show_grid": True,
         "show_minor_ticks": True,
         "show_y_axis": True,
+        "tick_direction": "out",
+        "axis_style": "l",
+        "axis_color": "",
+        "axis_width": 1.4,
         "annotation": {
             "text": "Peak A",
             "x": 2.02,

@@ -18,6 +18,11 @@ impl GraphMatrixApp {
     pub(crate) fn clear_console(&mut self, cx: &mut Context<Self>) {
         self.snapshot.console.transcript.clear();
         self.snapshot.console.history.clear();
+        self.snapshot.console.suggestions.clear();
+        self.snapshot.console.input.clear();
+        self.snapshot.console.cursor_line = 1;
+        self.snapshot.console.cursor_col = 0;
+        self.bridge_best_effort("console.clear", json!({}));
         self.status_message = Some("Console cleared".into());
         cx.notify();
     }
@@ -30,6 +35,7 @@ impl GraphMatrixApp {
                     lines.push(format!(">>> {}", l.join("\n")))
                 }
                 gm_bridge::ConsoleBlock::Success { text } => lines.push(format!("✓ {text}")),
+                gm_bridge::ConsoleBlock::Error { text } => lines.push(format!("✗ {text}")),
                 gm_bridge::ConsoleBlock::Comment { text } => lines.push(format!(">>> {text}")),
                 gm_bridge::ConsoleBlock::OutputCard { rows, .. } => {
                     for row in rows {
@@ -48,23 +54,17 @@ impl GraphMatrixApp {
         self.begin_edit_target(EditTarget::ConsoleInput);
     }
 
-    pub(crate) fn run_console(&mut self, cx: &mut Context<Self>) {
-        let code = self.snapshot.console.input.clone();
-        if code.trim().is_empty() {
-            self.status_message = Some("Console input is empty".into());
-            cx.notify();
-            return;
-        }
-        let result = self.rpc("console.run", json!({"code": code}));
-        let (stdout, stderr, error, result_repr, elapsed) = match result {
+    pub(crate) fn apply_console_response(&mut self, code: &str, value: Result<Value, String>) {
+        let (stdout, stderr, error, result_repr, elapsed, points) = match value {
             Ok(value) => (
                 value.get("stdout").and_then(Value::as_str).unwrap_or("").to_string(),
                 value.get("stderr").and_then(Value::as_str).unwrap_or("").to_string(),
                 value.get("error").and_then(Value::as_str).map(str::to_string),
                 value.get("result").and_then(Value::as_str).map(str::to_string),
                 value.get("elapsed_ms").and_then(Value::as_f64).unwrap_or(0.0),
+                value.get("points").and_then(Value::as_str).map(str::to_string),
             ),
-            Err(err) => (String::new(), String::new(), Some(err), None, 0.0),
+            Err(err) => (String::new(), String::new(), Some(err), None, 0.0, None),
         };
         let lines: Vec<String> = code.lines().map(str::to_string).collect();
         self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Command {
@@ -72,16 +72,18 @@ impl GraphMatrixApp {
             cont: false,
         });
         if let Some(err) = &error {
-            self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Success {
+            self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Error {
                 text: format!("✗ {err}"),
             });
         } else if let Some(repr) = &result_repr {
-            self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Command {
-                lines: vec![repr.clone()],
-                cont: false,
-            });
+            if stdout.trim() != repr.trim() {
+                self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Command {
+                    lines: vec![repr.clone()],
+                    cont: false,
+                });
+            }
         }
-        if !stdout.trim().is_empty() {
+        if !stdout.trim().is_empty() && Some(stdout.trim()) != result_repr.as_deref().map(str::trim) {
             let out_lines: Vec<String> = stdout.lines().map(str::to_string).collect();
             self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Command {
                 lines: out_lines,
@@ -99,16 +101,20 @@ impl GraphMatrixApp {
                 text: format!("Ran in {elapsed:.1} ms"),
             });
         }
-        self.snapshot.console.history.insert(
-            0,
-            gm_bridge::HistoryEntry { command: code.clone() },
-        );
-        if self.snapshot.console.history.len() > 24 {
-            self.snapshot.console.history.truncate(24);
+        if !code.trim().is_empty() {
+            self.snapshot.console.history.insert(
+                0,
+                gm_bridge::HistoryEntry { command: code.to_string() },
+            );
+            if self.snapshot.console.history.len() > 24 {
+                self.snapshot.console.history.truncate(24);
+            }
         }
         self.snapshot.console.last_run_ms = format!("{elapsed:.0} ms");
         self.snapshot.console.session.last_run = format!("{elapsed:.0} ms");
-        self.snapshot.console.last_run_points = format!("{} pts", self.snapshot.worksheet.rows.len());
+        self.snapshot.console.last_run_points = points.unwrap_or_else(|| "–".into());
+        self.snapshot.console.cursor_line = 1;
+        self.snapshot.console.cursor_col = 0;
         if let Ok(result) = self.rpc("console.variables", json!({})) {
             if let Some(vars) = result.get("variables").and_then(Value::as_array) {
                 self.snapshot.console.session.variables = vars
@@ -126,6 +132,17 @@ impl GraphMatrixApp {
             Some(err) => format!("Console error: {err}"),
             None => format!("Console ran in {elapsed:.1} ms"),
         });
+    }
+
+    pub(crate) fn run_console(&mut self, cx: &mut Context<Self>) {
+        let code = self.snapshot.console.input.clone();
+        if code.trim().is_empty() {
+            self.status_message = Some("Console input is empty".into());
+            cx.notify();
+            return;
+        }
+        let result = self.rpc("console.run", json!({"code": code}));
+        self.apply_console_response(&code, result);
         cx.notify();
     }
 
@@ -150,31 +167,44 @@ impl GraphMatrixApp {
                 s.active = i == index;
             }
             self.selected_script = Some(index);
-            self.bridge_best_effort(
-                "console.run_script",
-                json!({ "path": format!("{}/{}", self.snapshot.console.script_folder, card.name) }),
-            );
-            if card.kind == "macro" {
-                self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Command {
-                    lines: vec![format!("# macro: {}", card.name)],
-                    cont: false,
-                });
-                self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Success {
-                    text: format!("Macro “{}” executed", card.name),
-                });
-                self.status_message = Some(format!("Ran macro {}", card.name));
+            let folder = self.snapshot.console.script_folder.clone();
+            let path = if !card.path.trim().is_empty() {
+                card.path.clone()
+            } else if folder.ends_with('/') {
+                format!("{folder}{}", card.name)
             } else {
-                let code = format!(
-                    "exec(open('{}/{}').read())",
-                    self.snapshot.console.script_folder, card.name
-                );
-                self.snapshot.console.input = code;
-                self.run_console(cx);
+                format!("{folder}/{}", card.name)
+            };
+            let outcome = if card.kind == "macro" {
+                self.rpc("macro.run", json!({"path": path}))
+            } else {
+                self.rpc("console.run_script", json!({"path": path}))
+            };
+            match outcome {
+                Ok(result) => {
+                    let code = format!("# {}: {}", card.kind, card.name);
+                    self.apply_console_response(&code, Ok(result));
+                    self.status_message = Some(format!(
+                        "Ran {} {}",
+                        if card.kind == "macro" { "macro" } else { "script" },
+                        card.name
+                    ));
+                }
+                Err(err) => {
+                    self.notify_error(format!("Run script failed: {err}"), cx);
+                    return;
+                }
             }
         }
     }
 
     pub(crate) fn open_save_macro_modal(&mut self) {
+        let folder = self.snapshot.console.script_folder.trim().trim_end_matches('/').to_string();
+        let default_path = if folder.is_empty() {
+            "macro.py".to_string()
+        } else {
+            format!("{folder}/macro.py")
+        };
         self.modal = Some(Modal::Form(ModalForm {
             title: "Save macro".into(),
             intro: "Name the recorded macro; it will be saved as a runnable script.".into(),
@@ -186,7 +216,7 @@ impl GraphMatrixApp {
                 },
                 FormField {
                     label: "Script path".into(),
-                    value: "macro.py".into(),
+                    value: default_path,
                     mono: true,
                 },
             ],
@@ -215,13 +245,42 @@ impl GraphMatrixApp {
     pub(crate) fn toggle_macro_recording(&mut self, cx: &mut Context<Self>) {
         let recording = self.snapshot.console.session.recorder_state.contains("REC");
         if recording {
-            self.bridge_best_effort("macro.stop", json!({}));
-            self.snapshot.console.session.recorder_state = "IDLE".into();
-            self.status_message = Some("Macro recording stopped".into());
+            match self.rpc("macro.stop", json!({})) {
+                Ok(result) => {
+                    let count = result
+                        .get("commands")
+                        .and_then(Value::as_array)
+                        .map(|a| a.len())
+                        .unwrap_or(0);
+                    self.snapshot.console.session.recorder_state = "IDLE".into();
+                    self.snapshot.console.macro_note = format!("Stopped · {count} commands");
+                    self.status_message = Some(format!("Macro recording stopped · {count} commands"));
+                }
+                Err(err) if self.bridge.is_some() => {
+                    self.notify_error(format!("Stop macro failed: {err}"), cx);
+                    return;
+                }
+                Err(_) => {
+                    self.snapshot.console.session.recorder_state = "IDLE".into();
+                    self.status_message = Some("Macro recording stopped".into());
+                }
+            }
         } else {
-            self.bridge_best_effort("macro.record", json!({}));
-            self.snapshot.console.session.recorder_state = "REC".into();
-            self.status_message = Some("Macro recording started".into());
+            match self.rpc("macro.record", json!({})) {
+                Ok(_) => {
+                    self.snapshot.console.session.recorder_state = "REC".into();
+                    self.snapshot.console.macro_note = "Recording…".into();
+                    self.status_message = Some("Macro recording started".into());
+                }
+                Err(err) if self.bridge.is_some() => {
+                    self.notify_error(format!("Record macro failed: {err}"), cx);
+                    return;
+                }
+                Err(_) => {
+                    self.snapshot.console.session.recorder_state = "REC".into();
+                    self.status_message = Some("Macro recording started".into());
+                }
+            }
         }
         cx.notify();
     }
@@ -231,7 +290,20 @@ impl GraphMatrixApp {
     // ------------------------------------------------------------------
     pub(crate) fn goto_timeline_step(&mut self, number: &str, cx: &mut Context<Self>) {
         self.timeline_selected = number.to_string();
-        let _ = self.rpc("timeline.goto", json!({"step": number}));
+        if let Ok(result) = self.rpc("timeline.goto", json!({"step": number})) {
+            if let Some(timeline) = result.get("timeline") {
+                if let Ok(parsed) = serde_json::from_value::<gm_bridge::Timeline>(timeline.clone()) {
+                    self.snapshot.timeline = parsed;
+                }
+            }
+            // Pull the rewound project state when available.
+            if let Ok(snap) = self.rpc("snapshot.full", json!({})) {
+                if let Ok(snapshot) = Self::snapshot_from_value(snap) {
+                    let open = Vec::new();
+                    self.apply_live_snapshot(snapshot, open, cx);
+                }
+            }
+        }
         let mut selected_step = None;
         for step in self.snapshot.timeline.steps.iter_mut() {
             if step.number == number {
@@ -316,7 +388,7 @@ impl GraphMatrixApp {
     }
 
     pub(crate) fn open_create_version_modal(&mut self) {
-        let name = format!("v1.{}", self.snapshot.timeline.versions.len() + 4);
+        let name = format!("v1.{}", self.snapshot.timeline.versions.len());
         self.modal = Some(Modal::Form(ModalForm {
             title: "Create version".into(),
             intro: "Name this checkpoint; it can be restored from the timeline.".into(),
@@ -332,41 +404,81 @@ impl GraphMatrixApp {
     }
 
     pub(crate) fn create_version(&mut self, name: &str, cx: &mut Context<Self>) {
-        let step = self
-            .timeline_selected
-            .parse::<u32>()
-            .unwrap_or(self.snapshot.timeline.selected.number);
+        let step = self.snapshot.timeline.selected.number;
         let name = name.trim();
         if name.is_empty() {
             self.notify_error("Version name cannot be empty", cx);
             return;
         }
         self.push_undo();
-        let _ = self.rpc("versions.create", json!({"name": name, "step": step}));
-        for v in self.snapshot.timeline.versions.iter_mut() {
-            v.current = false;
+        match self.rpc("versions.create", json!({"name": name, "step": step})) {
+            Ok(result) => {
+                let version = result
+                    .get("version")
+                    .cloned()
+                    .and_then(|v| serde_json::from_value::<gm_bridge::Version>(v).ok())
+                    .unwrap_or(gm_bridge::Version {
+                        name: name.to_string(),
+                        when: format!("Just now · step {step}"),
+                        step,
+                        current: true,
+                    });
+                for v in self.snapshot.timeline.versions.iter_mut() {
+                    v.current = false;
+                }
+                self.snapshot.timeline.versions.insert(0, version);
+                self.snapshot.timeline.versions_badge =
+                    format!("{} named versions", self.snapshot.timeline.versions.len());
+                self.status_message = Some(format!("Version created · {name}"));
+            }
+            Err(err) if self.bridge.is_some() => {
+                self.notify_error(format!("Create version failed: {err}"), cx);
+                return;
+            }
+            Err(_) => {
+                for v in self.snapshot.timeline.versions.iter_mut() {
+                    v.current = false;
+                }
+                self.snapshot.timeline.versions.insert(
+                    0,
+                    gm_bridge::Version {
+                        name: name.to_string(),
+                        when: format!("Just now · step {step}"),
+                        step,
+                        current: true,
+                    },
+                );
+                self.status_message = Some(format!("Version created · {name}"));
+            }
         }
-        self.snapshot.timeline.versions.insert(
-            0,
-            gm_bridge::Version {
-                name: name.to_string(),
-                when: format!("Just now · step {step}"),
-                step,
-                current: true,
-            },
-        );
-        self.snapshot.timeline.versions_badge =
-            format!("{} named versions", self.snapshot.timeline.versions.len());
-        self.status_message = Some(format!("Version created · {name}"));
         cx.notify();
     }
 
     pub(crate) fn restore_version(&mut self, name: &str, cx: &mut Context<Self>) {
-        let _ = self.rpc("versions.restore", json!({"name": name}));
-        for v in self.snapshot.timeline.versions.iter_mut() {
-            v.current = v.name == name;
+        match self.rpc("versions.restore", json!({"name": name})) {
+            Ok(_) => {
+                if let Ok(snap) = self.rpc("snapshot.full", json!({})) {
+                    if let Ok(snapshot) = Self::snapshot_from_value(snap) {
+                        let open = Vec::new();
+                        self.apply_live_snapshot(snapshot, open, cx);
+                    }
+                }
+                for v in self.snapshot.timeline.versions.iter_mut() {
+                    v.current = v.name == name;
+                }
+                self.status_message = Some(format!("Restored version {name}"));
+            }
+            Err(err) if self.bridge.is_some() => {
+                self.notify_error(format!("Restore version failed: {err}"), cx);
+                return;
+            }
+            Err(_) => {
+                for v in self.snapshot.timeline.versions.iter_mut() {
+                    v.current = v.name == name;
+                }
+                self.status_message = Some(format!("Restored version {name}"));
+            }
         }
-        self.status_message = Some(format!("Restored version {name}"));
         cx.notify();
     }
 
@@ -598,19 +710,30 @@ impl GraphMatrixApp {
                     FormAction::SaveMacro => {
                         let name = values.first().cloned().unwrap_or_else(|| "macro".into());
                         let path = values.get(1).cloned().unwrap_or_else(|| "macro.py".into());
-                        let _ = self.rpc(
-                            "macro.save",
-                            json!({"name": name, "path": path, "commands": []}),
-                        );
-                        self.snapshot.console.scripts.push(gm_bridge::ScriptCard {
-                            name: name.clone(),
-                            meta: "macro · saved".into(),
-                            kind: "macro".into(),
-                            active: false,
-                            playable: true,
-                        });
-                        self.modal = None;
-                        self.status_message = Some(format!("Saved macro {name} → {path}"));
+                        match self.rpc("macro.save", json!({"name": name, "path": path})) {
+                            Ok(result) => {
+                                let saved_path = result
+                                    .get("path")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or(&path)
+                                    .to_string();
+                                let count = result
+                                    .get("commands")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0);
+                                self.snapshot.console.scripts.push(gm_bridge::ScriptCard {
+                                    name: name.clone(),
+                                    meta: format!("macro · {count} commands"),
+                                    kind: "macro".into(),
+                                    active: false,
+                                    playable: true,
+                                    path: saved_path.clone(),
+                                });
+                                self.modal = None;
+                                self.status_message = Some(format!("Saved macro {name} → {saved_path}"));
+                            }
+                            Err(err) => self.notify_error(format!("Save macro failed: {err}"), cx),
+                        }
                     }
                     FormAction::TemplateSave => {
                         let name = values.first().cloned().unwrap_or_default();
@@ -643,7 +766,24 @@ impl GraphMatrixApp {
                     }
                     FormAction::Digitize => {
                         let path = values.first().cloned().unwrap_or_default();
-                        let outcome = self.rpc("digitize.run", json!({"path": path}));
+                        let parse_anchor = |idx: usize, default: f64| -> f64 {
+                            values
+                                .get(idx)
+                                .and_then(|v| v.trim().parse::<f64>().ok())
+                                .unwrap_or(default)
+                        };
+                        let mut params = json!({"path": path});
+                        let x_min = parse_anchor(1, 0.0);
+                        let x_max = parse_anchor(2, 1.0);
+                        let y_min = parse_anchor(3, 0.0);
+                        let y_max = parse_anchor(4, 1.0);
+                        if values.len() > 1 {
+                            params["x_min"] = json!(x_min);
+                            params["x_max"] = json!(x_max);
+                            params["y_min"] = json!(y_min);
+                            params["y_max"] = json!(y_max);
+                        }
+                        let outcome = self.rpc("digitize.run", params);
                         let message = match outcome {
                             Ok(result) => {
                                 let points = result
@@ -660,31 +800,66 @@ impl GraphMatrixApp {
                                     .collect();
                                 if pts.len() >= 2 {
                                     self.push_undo();
-                                    let fig = self.active_figure_mut();
-                                    fig.plots.push(Plot {
-                                        name: "Digitized".into(),
-                                        style: format!("Line + symbols · {} pts", pts.len()),
-                                        style_kind: "line+symbol".into(),
-                                        legend: "Digitized".into(),
-                                        color: "6B5BE0".into(),
-                                        symbol: "circle".into(),
-                                        points: pts.clone(),
-line_width: 2.0,
-                                        symbol_size: 7.0,
-                                        line_style: "solid".into(),
-                                        hidden: false,
-                                        fill: false,
-                                    });
-                                    fig.legend.push(gm_bridge::LegendEntry {
-                                        name: "Digitized".into(),
-                                        color: "6B5BE0".into(),
-                                        symbol: true,
-                                    });
+                                    self.ensure_analysis_graph();
+                                    let xs: Vec<f64> = pts.iter().map(|p| p[0]).collect();
+                                    let ys: Vec<f64> = pts.iter().map(|p| p[1]).collect();
+                                    let book = self.snapshot.worksheet.book.clone();
+                                    let sheet = self.snapshot.worksheet.sheet.clone();
+                                    let (x_name, y_name) = self.add_curve_columns(
+                                        "Digitized", &xs, &ys, &book, &sheet,
+                                    );
+                                    let color = "6B5BE0".to_string();
+                                    {
+                                        let fig = self.active_figure_mut();
+                                        fig.plots.push(Plot {
+                                            name: "Digitized".into(),
+                                            style: format!("Line + symbols · {} pts", pts.len()),
+                                            style_kind: "line+symbol".into(),
+                                            legend: "Digitized".into(),
+                                            color: color.clone(),
+                                            symbol: "o".into(),
+                                            points: pts.clone(),
+                                            line_width: 2.0,
+                                            symbol_size: 7.0,
+                                            line_style: "solid".into(),
+                                            hidden: false,
+                                            fill: false,
+                                        });
+                                        fig.legend.push(gm_bridge::LegendEntry {
+                                            name: "Digitized".into(),
+                                            color: color.clone(),
+                                            symbol: true,
+                                        });
+                                    }
+                                    self.sync_figures();
+                                    self.bridge_best_effort(
+                                        "graph.add_plot",
+                                        json!({
+                                            "sheet": format!("{book}/{sheet}"),
+                                            "x": x_name,
+                                            "y": y_name,
+                                            "legend": "Digitized",
+                                            "x_label": x_name,
+                                            "y_label": y_name,
+                                            "style": "line+symbol",
+                                            "color": color,
+                                            "symbol": "o",
+                                        }),
+                                    );
                                     self.mark_dirty();
+                                    self.workspace = Workspace::Figure;
+                                    self.show_welcome = false;
                                 }
                                 format!("Digitized {} points from {}", pts.len(), path)
                             }
-                            Err(err) => format!("Digitize failed: {err}"),
+                            Err(err) => {
+                                let clean = err
+                                    .strip_prefix("digitize failed: ")
+                                    .or_else(|| err.strip_prefix("Digitize failed: "))
+                                    .unwrap_or(&err)
+                                    .to_string();
+                                format!("Digitize failed: {clean}")
+                            }
                         };
                         if let Some(Modal::Form(f)) = self.modal.as_mut() {
                             f.result = Some(message.clone());
@@ -706,16 +881,30 @@ line_width: 2.0,
                             "live.start",
                             json!({"source": source, "target": target, "hz": hz, "rows": rows}),
                         );
-                        let live = &mut self.snapshot.project.live;
-                        live.source = source.clone();
-                        live.target = format!("{} · {hz} Hz · {rows} rows", target);
-                        live.live = true;
-                        live.detail = "live feed".into();
-                        self.modal = None;
-                        self.status_message = Some(match result {
-                            Ok(_) => format!("Live feed started · {source}"),
-                            Err(err) => format!("Live feed started locally · {err}"),
-                        });
+                        match result {
+                            Ok(res) => {
+                                let live_data = res.get("live").cloned().unwrap_or_else(|| json!({}));
+                                let actual_rows = live_data
+                                    .get("rows")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(rows as u64);
+                                if let Ok(snap) = self.rpc("snapshot.full", json!({})) {
+                                    if let Ok(snapshot) = Self::snapshot_from_value(snap) {
+                                        self.apply_live_snapshot(snapshot, Vec::new(), cx);
+                                    }
+                                }
+                                let live = &mut self.snapshot.project.live;
+                                live.source = source.clone();
+                                live.target = format!("{} · {hz} Hz · {actual_rows} rows", target);
+                                live.live = true;
+                                live.detail = "live feed".into();
+                                self.modal = None;
+                                self.status_message = Some(format!("Live feed started · {source}"));
+                            }
+                            Err(err) => {
+                                self.notify_error(format!("Live feed failed: {err}"), cx);
+                            }
+                        }
                     }
                     FormAction::BatchImport => {
                         let files: Vec<String> = values
@@ -871,6 +1060,29 @@ line_width: 2.0,
                         let label = values.get(1).cloned().unwrap_or_default();
                         self.modal = None;
                         self.add_refline_with(axis, value, &label, cx);
+                    }
+                    FormAction::AxisWidth => {
+                        let parsed = values
+                            .first()
+                            .and_then(|v| v.trim().parse::<f64>().ok());
+                        let Some(width) = parsed.filter(|w| w.is_finite() && *w > 0.0) else {
+                            if let Some(Modal::Form(f)) = self.modal.as_mut() {
+                                f.result = Some("Enter a positive number".into());
+                            }
+                            return;
+                        };
+                        let width = width.clamp(0.2, 20.0);
+                        self.modal = None;
+                        if self.has_graph() {
+                            self.active_figure_mut().axis_width = width;
+                            self.bridge_best_effort(
+                                "graph.apply",
+                                json!({"fields": {"axis_width": width}}),
+                            );
+                            self.mark_dirty();
+                            self.status_message = Some(format!("Axis thickness → {width:.2}"));
+                        }
+                        cx.notify();
                     }
                 }
             }
@@ -1331,7 +1543,7 @@ line_width: 2.0,
                 match &edit.target {
                     EditTarget::WorksheetFormula => {
                         self.editing = None;
-                        self.worksheet_apply_formula(&text, cx);
+                        self.worksheet_apply_cell_formula(&text, cx);
                     }
                     EditTarget::WorksheetCell(row, col) => {
                         self.editing = None;
@@ -1350,6 +1562,7 @@ line_width: 2.0,
                         );
                         self.snapshot.worksheet.formula_value = text.clone();
                         self.snapshot.worksheet.formula_text = text.clone();
+                        self.worksheet_recompute_counts();
                         self.refresh_sheet_cache();
                         self.mark_dirty();
                         self.status_message = Some(format!("Updated {cell}"));
@@ -1632,7 +1845,6 @@ line_width: 2.0,
             return;
         }
         if let Some(rest) = id.strip_prefix("export.field:") {
-            self.export_open = false;
             let target = match rest {
                 "width" => EditTarget::ExportWidth,
                 "height" => EditTarget::ExportHeight,
@@ -1712,6 +1924,10 @@ line_width: 2.0,
                     plot.fill = !plot.fill;
                     fill = plot.fill;
                 }
+                self.bridge_best_effort(
+                    "graph.update_plot",
+                    json!({"index": idx, "fill": fill}),
+                );
                 self.mark_dirty();
                 self.status_message = Some(format!(
                     "Area fill {}",
@@ -1723,10 +1939,20 @@ line_width: 2.0,
         }
         if let Some(rest) = id.strip_prefix("fig.plot_toggle:") {
             if let Ok(idx) = rest.parse::<usize>() {
+                let mut hidden = false;
                 if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
                     plot.hidden = !plot.hidden;
+                    hidden = plot.hidden;
                 }
+                self.bridge_best_effort(
+                    "graph.update_plot",
+                    json!({"index": idx, "hidden": hidden}),
+                );
                 self.mark_dirty();
+                self.status_message = Some(format!(
+                    "Series {}",
+                    if hidden { "hidden" } else { "shown" }
+                ));
             }
             cx.notify();
             return;
@@ -1742,8 +1968,15 @@ line_width: 2.0,
         }
         if id == "fig.layer_eye" {
             let any_visible = self.active_figure().plots.iter().any(|p| !p.hidden);
+            let count = self.active_figure().plots.len();
             for plot in self.active_figure_mut().plots.iter_mut() {
                 plot.hidden = any_visible;
+            }
+            for idx in 0..count {
+                self.bridge_best_effort(
+                    "graph.update_plot",
+                    json!({"index": idx, "hidden": any_visible}),
+                );
             }
             self.mark_dirty();
             self.status_message = Some(format!(
@@ -1751,6 +1984,74 @@ line_width: 2.0,
                 self.active_figure().layer_name,
                 if any_visible { "hidden" } else { "shown" }
             ));
+            cx.notify();
+            return;
+        }
+        if id == "fig.axis_style_l" || id == "fig.axis_style_box" {
+            if self.has_graph() {
+                self.push_undo();
+                let style = if id.ends_with("_box") { "box" } else { "l" };
+                self.active_figure_mut().axis_style = style.to_string();
+                self.bridge_best_effort(
+                    "graph.apply",
+                    json!({"fields": {"axis_style": style}}),
+                );
+                self.mark_dirty();
+                self.status_message = Some(format!(
+                    "Axis border → {}",
+                    if style == "box" { "full closed rectangle" } else { "L-shape only" }
+                ));
+            }
+            self.context_menu = None;
+            cx.notify();
+            return;
+        }
+        if id == "fig.axis_color" {
+            if self.has_graph() {
+                self.open_color_picker(ColorTarget::Axis, click_pos);
+            }
+            self.context_menu = None;
+            cx.notify();
+            return;
+        }
+        if id == "fig.axis_width" {
+            if self.has_graph() {
+                let current = format!("{}", self.active_figure().axis_width);
+                self.modal = Some(Modal::Form(ModalForm {
+                    title: "Axis thickness".into(),
+                    intro: "Stroke width for axes and spines (0.2–20).".into(),
+                    fields: vec![FormField {
+                        label: "Thickness".into(),
+                        value: current,
+                        mono: true,
+                    }],
+                    active: 0,
+                    action: FormAction::AxisWidth,
+                    result: None,
+                }));
+            }
+            self.context_menu = None;
+            cx.notify();
+            return;
+        }
+        if id.starts_with("fig.tick_direction_") {
+            if self.has_graph() {
+                self.push_undo();
+                let direction = id.trim_start_matches("fig.tick_direction_");
+                let direction = match direction {
+                    "in" => "in",
+                    "inout" => "inout",
+                    _ => "out",
+                };
+                self.active_figure_mut().tick_direction = direction.to_string();
+                self.bridge_best_effort(
+                    "graph.apply",
+                    json!({"fields": {"tick_direction": direction}}),
+                );
+                self.mark_dirty();
+                self.status_message = Some(format!("Tick direction → {direction}"));
+            }
+            self.context_menu = None;
             cx.notify();
             return;
         }
@@ -1832,17 +2133,23 @@ line_width: 2.0,
             return;
         }
         if id == "fig.remove_layer" {
-            let name = self.active_figure().layer_name.clone();
-            let plots = self.active_figure().plots.len();
-            self.modal = Some(Modal::Info(InfoModal {
-                title: "Layer actions".into(),
-                lines: vec![
-                    format!("Active layer: {name}"),
-                    format!("{plots} plots on this layer"),
-                    "Use Add layer (toolbar or inspector +) to create another layer.".into(),
-                    "Use the eye icon to show or hide every plot on the layer.".into(),
-                ],
-            }));
+            let fig = self.active_figure();
+            let count = fig.layer_count.max(1);
+            if count <= 1 {
+                self.modal = Some(Modal::Info(InfoModal {
+                    title: "Layer actions".into(),
+                    lines: vec![
+                        "This graph has only one layer; a layer cannot be removed.".into(),
+                        "Use Add layer to create another layer first.".into(),
+                    ],
+                }));
+            } else {
+                self.modal = Some(Modal::Confirm(crate::ConfirmModal {
+                    title: format!("Remove {}", fig.layer_name),
+                    message: format!("Remove layer “{}” from this graph?", fig.layer_name),
+                    action: crate::ConfirmAction::RemoveLayer,
+                }));
+            }
             cx.notify();
             return;
         }
@@ -2204,44 +2511,10 @@ line_width: 2.0,
             "ws.insert_col_right" => self.worksheet_row_op("insert_col", Some(1), cx),
             "ws.delete_col" => self.worksheet_row_op("delete_col", None, cx),
             "ws.move_col_left" => {
-                let idx = self.selected_column_index();
-                if idx > 0 {
-                    self.push_undo();
-                    self.snapshot.worksheet.columns.swap(idx, idx - 1);
-                    for row in self.snapshot.worksheet.rows.iter_mut() {
-                        if row.cells.len() > idx {
-                            row.cells.swap(idx, idx - 1);
-                        }
-                    }
-                    let new_idx = (idx - 1) as u32;
-                    self.snapshot.worksheet.selection.active_col = new_idx;
-                    self.snapshot.worksheet.selection.col_start = new_idx;
-                    self.snapshot.worksheet.selection.col_end = new_idx;
-                    self.worksheet_recompute_counts();
-                    self.mark_dirty();
-                    self.refresh_sheet_cache();
-                }
-                cx.notify();
+                self.move_selected_column(-1, cx);
             }
             "ws.move_col_right" => {
-                let idx = self.selected_column_index();
-                if idx + 1 < self.snapshot.worksheet.columns.len() {
-                    self.push_undo();
-                    self.snapshot.worksheet.columns.swap(idx, idx + 1);
-                    for row in self.snapshot.worksheet.rows.iter_mut() {
-                        if row.cells.len() > idx + 1 {
-                            row.cells.swap(idx, idx + 1);
-                        }
-                    }
-                    let new_idx = (idx + 1) as u32;
-                    self.snapshot.worksheet.selection.active_col = new_idx;
-                    self.snapshot.worksheet.selection.col_start = new_idx;
-                    self.snapshot.worksheet.selection.col_end = new_idx;
-                    self.worksheet_recompute_counts();
-                    self.mark_dirty();
-                    self.refresh_sheet_cache();
-                }
-                cx.notify();
+                self.move_selected_column(1, cx);
             }
             "ws.col_type" => {
                 let idx = self.selected_column_index();
@@ -2315,15 +2588,46 @@ line_width: 2.0,
             "con.run_script_dialog" => self.run_selected_macro(cx),
             "con.script.add" => {
                 self.push_undo();
-                let name = format!("script_{}.py", self.snapshot.console.scripts.len() + 1);
-                self.snapshot.console.scripts.push(gm_bridge::ScriptCard {
-                    name: name.clone(),
-                    meta: "new script · empty".into(),
-                    kind: "script".into(),
-                    active: false,
-                    playable: false,
-                });
-                self.status_message = Some(format!("Created {name}"));
+                match self.rpc("console.script.create", json!({})) {
+                    Ok(result) => {
+                        let name = result
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("script.py")
+                            .to_string();
+                        let path = result
+                            .get("path")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        self.snapshot.console.scripts.push(gm_bridge::ScriptCard {
+                            name: name.clone(),
+                            meta: "new script · empty".into(),
+                            kind: "script".into(),
+                            active: false,
+                            playable: true,
+                            path,
+                        });
+                        self.snapshot.console.script_files =
+                            self.snapshot.console.script_files.max(1) + 1;
+                        self.status_message = Some(format!("Created {name}"));
+                    }
+                    Err(err) if self.bridge.is_some() => {
+                        self.notify_error(format!("Create script failed: {err}"), cx);
+                    }
+                    Err(_) => {
+                        let name = format!("script_{}.py", self.snapshot.console.scripts.len() + 1);
+                        self.snapshot.console.scripts.push(gm_bridge::ScriptCard {
+                            name: name.clone(),
+                            meta: "new script · empty".into(),
+                            kind: "script".into(),
+                            active: false,
+                            playable: false,
+                            path: String::new(),
+                        });
+                        self.status_message = Some(format!("Created {name}"));
+                    }
+                }
                 cx.notify();
             }
             "tl.create_version" => self.open_create_version_modal(),
@@ -2640,6 +2944,9 @@ line_width: 2.0,
                 .get(*idx)
                 .map(|p| p.color.clone()),
             ColorTarget::Annotation => Some(self.active_figure().annotation.color.clone()),
+            ColorTarget::Axis => Some(self.active_figure().axis_color.clone())
+                .filter(|c| !c.trim().is_empty())
+                .or_else(|| Some("18222F".into())),
         }
         .unwrap_or_default();
         let hex = normalize_hex_color(&current)
@@ -2694,7 +3001,14 @@ line_width: 2.0,
                 let ann = fig.annotation.clone();
                 self.bridge_best_effort(
                     "graph.apply",
-                    json!({"fields": {"annotation": {"text": ann.text, "x": ann.x, "y": ann.y, "size": ann.size, "bold": ann.bold, "leader": ann.leader, "color": ann.color}}}),
+                    json!({"fields": {"annotation": {"text": ann.text, "x": ann.x, "y": ann.y, "size": ann.size, "bold": ann.bold, "leader": ann.leader, "color": ann.color, "leader_x": ann.leader_x, "leader_y": ann.leader_y}}}),
+                );
+            }
+            ColorTarget::Axis => {
+                self.active_figure_mut().axis_color = hex.to_string();
+                self.bridge_best_effort(
+                    "graph.apply",
+                    json!({"fields": {"axis_color": hex}}),
                 );
             }
         }
@@ -3000,17 +3314,29 @@ line_width: 2.0,
             }
             "quick.series_toggle" => {
                 if let crate::QuickTarget::PlotSeries(idx) = target {
+                    let mut hidden = false;
                     if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
                         plot.hidden = !plot.hidden;
+                        hidden = plot.hidden;
                     }
+                    self.bridge_best_effort(
+                        "graph.update_plot",
+                        json!({"index": idx, "hidden": hidden}),
+                    );
                     self.mark_dirty();
                 }
             }
             "quick.series_fill" => {
                 if let crate::QuickTarget::PlotSeries(idx) = target {
+                    let mut fill = false;
                     if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
                         plot.fill = !plot.fill;
+                        fill = plot.fill;
                     }
+                    self.bridge_best_effort(
+                        "graph.update_plot",
+                        json!({"index": idx, "fill": fill}),
+                    );
                     self.mark_dirty();
                 }
             }

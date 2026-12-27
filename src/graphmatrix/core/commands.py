@@ -670,6 +670,46 @@ class SetAttributesCommand(Command):
             setattr(self._target, key, value)
 
 
+class SetReferenceLineFieldsCommand(Command):
+    """Edit a reference line's position/orientation/label in one step.
+
+    ``SetAttributesCommand`` cannot carry a model attribute also named
+    ``label`` (it collides with the command-label argument), so reference-line
+    edits use this dedicated command.
+    """
+
+    label = "Edit Reference Line"
+
+    def __init__(
+        self,
+        line: ReferenceLine,
+        *,
+        position: float | None = None,
+        orientation: str | None = None,
+        label: str | None = None,
+    ) -> None:
+        self._line = line
+        self._new = {
+            key: value
+            for key, value in (
+                ("position", position),
+                ("orientation", orientation),
+                ("label", label),
+            )
+            if value is not None
+        }
+        self._old: dict[str, Any] = {}
+
+    def execute(self) -> None:
+        for key, value in self._new.items():
+            self._old[key] = getattr(self._line, key)
+            setattr(self._line, key, value)
+
+    def undo(self) -> None:
+        for key, value in self._old.items():
+            setattr(self._line, key, value)
+
+
 class ApplyJournalPresetCommand(Command):
     """Apply a journal preset and restyle every plot in one undoable step."""
 

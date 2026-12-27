@@ -908,7 +908,7 @@ impl GraphMatrixApp {
                         .gap(px(6.0))
                         .flex_none()
                         .child(icon("square-terminal", 12.0, th.text_tertiary()))
-                        .child(one_line("Python 3.12", 10.0, 400.0, th.text_secondary()))
+                        .child(one_line(self.snapshot.console.session.interpreter.clone(), 10.0, 400.0, th.text_secondary()))
                         .into_any_element(),
                 );
             }
@@ -1701,41 +1701,182 @@ impl GraphMatrixApp {
             .into_any_element()
     }
 
+    pub(crate) fn render_toast_overlay(
+        &self,
+        message: String,
+        is_error: bool,
+        cx: &mut gpui::Context<GraphMatrixApp>,
+    ) -> AnyElement {
+        let th = self.theme();
+        div()
+            .id("gm-toast")
+            .absolute()
+            .right(px(18.0))
+            .bottom(px(44.0))
+            .max_w(px(420.0))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                this.toast = None;
+                cx.notify();
+            }))
+            .rounded(px(9.0))
+            .border_1()
+            .border_color(if is_error { th.danger() } else { th.border_strong() })
+            .bg(th.bg_popover())
+            .shadow_lg()
+            .px(px(12.0))
+            .py(px(9.0))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .size(px(7.0))
+                    .rounded_full()
+                    .bg(if is_error { th.danger() } else { th.accent() }),
+            )
+            .child(
+                div()
+                    .font_family(FONT_SANS)
+                    .text_size(px(11.0))
+                    .text_color(if is_error { th.danger() } else { th.text_primary() })
+                    .child(message),
+            )
+            .into_any_element()
+    }
+
     pub(crate) fn render_status_bar(&self) -> Div {
         let th = self.theme();
-        let (message, info) = if let Some(msg) = &self.status_message {
-            (msg.clone(), self.workspace_info())
+        let info = self.workspace_info();
+        let message = if let Some(msg) = &self.status_message {
+            msg.clone()
         } else {
             match self.workspace {
-                Workspace::Figure => (
-                    "Annotation 'Peak A' selected — drag to move, F2 to edit".to_string(),
-                    "Graph 1 · Layer 1".to_string(),
-                ),
-                Workspace::Worksheet => (
-                    "Range B12:C15 selected — 4 rows × 2 cols · ⌘C copy · ⌘V paste · Del clear"
-                        .to_string(),
-                    "Book1 / Sheet1    R12 C2".to_string(),
-                ),
-                Workspace::Explorer => (
-                    "Sheet1 selected — 240 rows · 3 columns · 1 formula".to_string(),
-                    "damped_response.rsproj    2 graphs · 2 workbooks".to_string(),
-                ),
-                Workspace::Analysis => (
-                    "Peak analysis complete — 4 peaks · mean FWHM 0.98 s · R² 0.994".to_string(),
-                    "Analysis · Peak analysis    Book1 / Sheet1".to_string(),
-                ),
-                Workspace::Console => (
-                    "Console ready — namespace api, np · 24 history entries · last run 42 ms"
-                        .to_string(),
-                    "Python 3.12.4    Project Damped response".to_string(),
-                ),
-                Workspace::Timeline => (
-                    "Step 18 of 19 · main branch · 2 side-branch steps · redo available"
-                        .to_string(),
-                    "Branch main    18 undoable steps".to_string(),
-                ),
+                Workspace::Figure => {
+                    let fig = self.active_figure();
+                    if fig.name.trim().is_empty() {
+                        "No graph open — create a graph or plot a column".to_string()
+                    } else if self.selected_annotation && !fig.annotation.text.trim().is_empty() {
+                        format!(
+                            "Annotation '{}' selected — drag to move, F2 to edit",
+                            fig.annotation.text
+                        )
+                    } else if let Some(idx) = self.selected_plot {
+                        fig.plots
+                            .get(idx)
+                            .map(|p| format!("Plot '{}' selected · {} points", p.legend, p.points.len()))
+                            .unwrap_or_else(|| "Figure ready".into())
+                    } else {
+                        "Figure ready — right-click axes for style, click a series for quick settings"
+                            .to_string()
+                    }
+                }
+                Workspace::Worksheet => {
+                    let ws = &self.snapshot.worksheet;
+                    let sel = &ws.selection;
+                    if ws.columns.is_empty() {
+                        "Worksheet has no columns".to_string()
+                    } else if sel.column_selection {
+                        let names: Vec<String> = self
+                            .selected_column_indices()
+                            .iter()
+                            .filter_map(|i| ws.columns.get(*i).map(|c| c.name.clone()))
+                            .collect();
+                        format!(
+                            "Column {} selected · {} rows",
+                            names.join(", "),
+                            sel.row_end.saturating_sub(sel.row_start) + 1
+                        )
+                    } else if sel.row_start == sel.row_end && sel.col_start == sel.col_end {
+                        format!(
+                            "Cell {} selected — type to edit · F2 formula · right-click for rows/columns",
+                            ws.active_cell
+                        )
+                    } else {
+                        format!(
+                            "Range {}{}:{}{} selected — {} rows × {} cols · ⌘C copy · ⌘V paste · Del clear",
+                            crate::actions::column_letter_pub(sel.col_start as usize),
+                            sel.row_start,
+                            crate::actions::column_letter_pub(sel.col_end as usize),
+                            sel.row_end,
+                            sel.row_end.saturating_sub(sel.row_start) + 1,
+                            sel.col_end.saturating_sub(sel.col_start) + 1
+                        )
+                    }
+                }
+                Workspace::Explorer => {
+                    let name = self.explorer_selected_name.clone();
+                    let obj = &self.snapshot.explorer.object;
+                    let kind = self.explorer_selected_kind.clone();
+                    if kind == "sheet" {
+                        let rows = obj
+                            .metrics
+                            .iter()
+                            .find(|m| m.label == "ROWS")
+                            .map(|m| m.value.clone())
+                            .unwrap_or_else(|| self.snapshot.worksheet.total_rows.to_string());
+                        let cols = obj.columns.len();
+                        let formulas = self.snapshot.worksheet.formula_count;
+                        format!(
+                            "{} selected — {} rows · {} columns · {} formula{}",
+                            if name.is_empty() { obj.title.clone() } else { name },
+                            rows,
+                            cols,
+                            formulas,
+                            if formulas == 1 { "" } else { "s" }
+                        )
+                    } else if name.is_empty() {
+                        format!("{} selected", obj.title)
+                    } else {
+                        format!("{} selected · {}", kind, name)
+                    }
+                }
+                Workspace::Analysis => {
+                    let res = &self.snapshot.analysis.results;
+                    if self.last_analysis.is_none() {
+                        "No analysis yet — choose a method and press Run analysis".to_string()
+                    } else {
+                        let metrics: Vec<String> = res
+                            .metrics
+                            .iter()
+                            .take(3)
+                            .map(|m| format!("{} {}", m.label.to_lowercase(), m.value))
+                            .collect();
+                        format!("{} complete — {}", res.title, metrics.join(" · "))
+                    }
+                }
+                Workspace::Console => {
+                    let c = &self.snapshot.console;
+                    format!(
+                        "Console ready — namespace {} · {} history entries · last run {}",
+                        c.session.namespace,
+                        c.history.len(),
+                        c.last_run_ms
+                    )
+                }
+                Workspace::Timeline => {
+                    let tl = &self.snapshot.timeline;
+                    let current = tl.selected.number;
+                    if tl.steps.is_empty() && tl.versions.is_empty() {
+                        "No history yet — run a command to start the timeline".to_string()
+                    } else {
+                        format!(
+                            "Step {} of {} · {} branch · {} side-branch step{}",
+                            current,
+                            tl.steps.len(),
+                            tl.branch,
+                            tl.side_steps.len(),
+                            if tl.side_steps.len() == 1 { "" } else { "s" }
+                        )
+                    }
+                }
             }
         };
+        let is_error = message.starts_with("Formula error")
+            || message.starts_with("Error:")
+            || message.starts_with("Failed")
+            || message.contains(" failed:");
         let mut right = div().flex().flex_row().items_center().gap(px(8.0));
         if self.workspace == Workspace::Figure {
             right = right
@@ -1751,17 +1892,27 @@ impl GraphMatrixApp {
         } else {
             right = right.child(one_line(info, 10.5, 400.0, th.text_tertiary()));
         }
+        let dirty = self.snapshot.project.dirty;
         right = right.child(vline(10.0, th.border_subtle())).child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap(px(5.0))
-                .child(div().size(px(5.0)).rounded_full().bg(th.amber()))
-                .child(one_line("Unsaved changes", 10.5, 400.0, th.amber())),
+                .child(
+                    div()
+                        .size(px(5.0))
+                        .rounded_full()
+                        .bg(if dirty { th.amber() } else { th.success() }),
+                )
+                .child(one_line(
+                    if dirty { "Unsaved changes" } else { "Saved" },
+                    10.5,
+                    400.0,
+                    if dirty { th.amber() } else { th.text_tertiary() },
+                )),
         );
 
-        let is_error = message.starts_with("Formula error") || message.starts_with("Error:");
         div()
             .h(px(26.0))
             .w_full()
@@ -1839,12 +1990,66 @@ impl GraphMatrixApp {
 
     fn workspace_info(&self) -> String {
         match self.workspace {
-            Workspace::Figure => "Graph 1 · Layer 1".to_string(),
-            Workspace::Worksheet => "Book1 / Sheet1    R12 C2".to_string(),
-            Workspace::Explorer => "damped_response.rsproj    2 graphs · 2 workbooks".to_string(),
-            Workspace::Analysis => "Analysis · Peak analysis    Book1 / Sheet1".to_string(),
-            Workspace::Console => "Python 3.12.4    Project Damped response".to_string(),
-            Workspace::Timeline => "Branch main    18 undoable steps".to_string(),
+            Workspace::Figure => {
+                let fig = self.active_figure();
+                if fig.name.trim().is_empty() {
+                    "No graph".to_string()
+                } else {
+                    format!("{} · {}", fig.name, fig.layer_name)
+                }
+            }
+            Workspace::Worksheet => {
+                let ws = &self.snapshot.worksheet;
+                format!(
+                    "{} / {}    R{} C{}",
+                    ws.book,
+                    ws.sheet,
+                    ws.selection.active_row.max(1),
+                    ws.selection.active_col + 1
+                )
+            }
+            Workspace::Explorer => {
+                let graphs = self.snapshot.project.graphs.len();
+                let books = self
+                    .snapshot
+                    .explorer
+                    .tree
+                    .iter()
+                    .filter(|r| r.kind == "workbook")
+                    .count()
+                    .max(1);
+                let file = if self.snapshot.project.file_name.trim().is_empty() {
+                    "untitled.rsproj"
+                } else {
+                    self.snapshot.project.file_name.as_str()
+                };
+                format!(
+                    "{file}    {graphs} graph{} · {books} workbook{}",
+                    if graphs == 1 { "" } else { "s" },
+                    if books == 1 { "" } else { "s" }
+                )
+            }
+            Workspace::Analysis => {
+                let title = self.snapshot.analysis.selected_tool.title.clone();
+                let sheet = self.snapshot.analysis.results.sheet_selector.clone();
+                format!("Analysis · {title}    {sheet}")
+            }
+            Workspace::Console => {
+                format!(
+                    "{}    Project {}",
+                    self.snapshot.console.session.interpreter,
+                    self.snapshot.project.name
+                )
+            }
+            Workspace::Timeline => {
+                let tl = &self.snapshot.timeline;
+                format!(
+                    "Branch {}    {} undoable step{}",
+                    tl.branch,
+                    tl.steps.len(),
+                    if tl.steps.len() == 1 { "" } else { "s" }
+                )
+            }
         }
     }
 }

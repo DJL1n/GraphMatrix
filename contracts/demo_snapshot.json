@@ -106,6 +106,10 @@
     "show_grid": true,
     "show_minor_ticks": true,
     "show_y_axis": true,
+    "tick_direction": "out",
+    "axis_style": "l",
+    "axis_color": "",
+    "axis_width": 1.4,
     "annotation": {
       "text": "Peak A",
       "x": 2.02,

@@ -485,7 +485,10 @@ impl GraphMatrixApp {
         let mut list = div().px(px(6.0)).pb(px(6.0)).flex().flex_col().gap(px(1.0));
         for (i, label) in graph_types.iter().enumerate() {
             let graph_type = &self.active_figure().graph_type;
-            let active = (i == 0 && (graph_type == "Simple panel" || graph_type == "Simple"))
+            let gid = crate::actions::graph_type_id(graph_type);
+            let ids = ["simple", "stack", "stack-line", "double-y", "x-twin", "grid"];
+            let active = ids.get(i).copied() == Some(gid)
+                || (i == 0 && (graph_type == "Simple panel" || graph_type == "Simple"))
                 || (i == 1 && graph_type == "Stack (vertical)")
                 || (i == 2 && graph_type == "Stacked line")
                 || (i == 3 && graph_type == "Double Y (2Y)")
@@ -699,13 +702,19 @@ impl GraphMatrixApp {
             .map(|f| f.name.clone())
             .unwrap_or_else(|| "PNG".into());
         let width_mm_v: f64 = ex.width_mm.parse().unwrap_or(180.0);
-        let height_mm_v: f64 = ex.height_mm.parse().unwrap_or(120.0);
+        let mut height_mm_v: f64 = ex.height_mm.parse().unwrap_or(120.0);
+        if ex.match_aspect {
+            let fig = self.active_figure();
+            if fig.width_mm > 0.0 && fig.height_mm > 0.0 {
+                height_mm_v = (width_mm_v * fig.height_mm / fig.width_mm * 1000.0).round() / 1000.0;
+            }
+        }
         let dpi_v: f64 = ex.resolution.parse().unwrap_or(300.0);
         let px_w = (width_mm_v / 25.4 * dpi_v).round() as i64;
         let px_h = (height_mm_v / 25.4 * dpi_v).round() as i64;
         let dimensions = format!(
             "{} × {} mm at {} DPI · {} × {} px",
-            ex.width_mm, ex.height_mm, ex.resolution, px_w, px_h
+            width_mm_v, height_mm_v, ex.resolution, px_w, px_h
         );
 
         // Header.
@@ -1344,9 +1353,11 @@ fn render_export_preview(
             preview_fig.width_mm = width;
         }
     }
-    if let Ok(height) = ex.height_mm.parse::<f64>() {
-        if height > 0.0 {
-            preview_fig.height_mm = height;
+    if !ex.match_aspect {
+        if let Ok(height) = ex.height_mm.parse::<f64>() {
+            if height > 0.0 {
+                preview_fig.height_mm = height;
+            }
         }
     }
     preview_fig.show_grid = ex.include_grid;
@@ -1732,6 +1743,7 @@ impl GraphMatrixApp {
                     FormAction::InsertColumnNamed => "Insert column",
                     FormAction::InsertRowsCount => "Insert rows",
                     FormAction::AddHRefLine | FormAction::AddVRefLine => "Add reference line",
+                    FormAction::AxisWidth => "Apply thickness",
                 };
                 let mut body = div()
                     .flex()
@@ -2634,6 +2646,7 @@ impl GraphMatrixApp {
                 .map(|p| format!("COLOR · {}", p.legend))
                 .unwrap_or_else(|| "COLOR".into()),
             ColorTarget::Annotation => "COLOR · ANNOTATION".into(),
+            ColorTarget::Axis => "COLOR · AXIS".into(),
         };
         let current_rgb = parse_hex_color(picker.hex.trim_start_matches('#'), 0x0C8C93);
         let current_hex = picker.hex.trim_start_matches('#').to_uppercase();

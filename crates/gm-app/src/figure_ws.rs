@@ -478,7 +478,7 @@ impl GraphMatrixApp {
                                     .font_family(FONT_MONO)
                                     .text_size(px(9.5))
                                     .text_color(th.text_tertiary())
-                                    .child(fig.graph_type.to_lowercase()),
+                                    .child(crate::actions::graph_type_label(&fig.graph_type).to_lowercase()),
                             ),
                     )
                     .child(
@@ -535,6 +535,12 @@ impl GraphMatrixApp {
                 MouseButton::Left,
                 cx.listener(|this, event, window, cx| {
                     this.paper_mouse_down(event, window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event, _window, cx| {
+                    this.paper_right_click(event, cx);
                 }),
             )
             .on_mouse_move(cx.listener(|this, event, _window, cx| {
@@ -813,7 +819,10 @@ impl GraphMatrixApp {
                     .id("fig-type")
                     .cursor_pointer()
                     .on_click(on(cx, Act::OpenGraphTypePicker))
-                    .child(select_box(fig.graph_type.clone(), th)),
+                    .child(select_box(
+                        crate::actions::graph_type_label(&fig.graph_type).to_string(),
+                        th,
+                    )),
                 th,
             ))
             .child(field_row(

@@ -157,6 +157,18 @@ def _screenshot_window(path: str) -> dict[str, Any]:
             break
     if target is None:
         raise RuntimeError("no running GraphMatrix window found")
+    if not target.get("active", False):
+        address = str(target.get("address", ""))
+        if address:
+            with contextlib.suppress(Exception):
+                subprocess.run(  # noqa: S603 - fixed Hyprland helper
+                    [hyprctl_bin, "dispatch", "focuswindow", f"address:{address}"],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                    check=False,
+                )
+                time.sleep(0.15)
     wx, wy = (int(v) for v in target.get("at", [0, 0]))
     ww, wh = (int(v) for v in target.get("size", [0, 0]))
     if ww <= 0 or wh <= 0:
@@ -502,66 +514,101 @@ class SidecarIpc:
             raise ValueError("op 'screenshot' requires a 'path'")
         return _screenshot_window(str(path))
 
+    def _shortcuts_file(self) -> Path:
+        base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+        directory = base / "graphmatrix"
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory / "shortcuts.json"
+
+    def _shortcut_defaults(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "action_id": "file.save",
+                "label": "Save project",
+                "menu": "File",
+                "defaults": ["Ctrl+S"],
+            },
+            {
+                "action_id": "file.open",
+                "label": "Open project",
+                "menu": "File",
+                "defaults": ["Ctrl+O"],
+            },
+            {
+                "action_id": "edit.undo",
+                "label": "Undo",
+                "menu": "Edit",
+                "defaults": ["Ctrl+Z"],
+            },
+            {
+                "action_id": "edit.redo",
+                "label": "Redo",
+                "menu": "Edit",
+                "defaults": ["Ctrl+Shift+Z", "Ctrl+Y"],
+            },
+            {
+                "action_id": "tools.palette",
+                "label": "Command palette",
+                "menu": "Tools",
+                "defaults": ["Ctrl+K"],
+            },
+            {
+                "action_id": "tools.preferences",
+                "label": "Preferences",
+                "menu": "Tools",
+                "defaults": ["Ctrl+,"],
+            },
+            {
+                "action_id": "export.graph",
+                "label": "Export figure",
+                "menu": "Export",
+                "defaults": ["Ctrl+E"],
+            },
+        ]
+
+    def _shortcut_overrides(self) -> dict[str, list[str]]:
+        path = self._shortcuts_file()
+        if not path.is_file():
+            return {}
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
+        if not isinstance(raw, dict):
+            return {}
+        return {
+            str(key): [str(item) for item in value]
+            if isinstance(value, list)
+            else [str(value)]
+            for key, value in raw.items()
+            if value is not None
+        }
+
+    def _write_shortcut_overrides(self, overrides: dict[str, list[str]]) -> None:
+        self._shortcuts_file().write_text(
+            json.dumps(overrides, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+
+    def _shortcut_entries(self) -> list[dict[str, Any]]:
+        overrides = self._shortcut_overrides()
+        entries: list[dict[str, Any]] = []
+        for item in self._shortcut_defaults():
+            action_id = item["action_id"]
+            defaults = list(item["defaults"])
+            current = list(overrides[action_id]) if action_id in overrides else defaults
+            entries.append(
+                {
+                    **item,
+                    "shortcuts": current,
+                    "customized": current != defaults,
+                }
+            )
+        return entries
+
     def _op_shortcuts(self, _req: dict[str, Any]) -> dict[str, Any]:
         return {
-            "shortcuts": [
-                {
-                    "action_id": "file.save",
-                    "label": "Save project",
-                    "menu": "File",
-                    "shortcuts": ["Ctrl+S"],
-                    "defaults": ["Ctrl+S"],
-                    "customized": False,
-                },
-                {
-                    "action_id": "file.open",
-                    "label": "Open project",
-                    "menu": "File",
-                    "shortcuts": ["Ctrl+O"],
-                    "defaults": ["Ctrl+O"],
-                    "customized": False,
-                },
-                {
-                    "action_id": "edit.undo",
-                    "label": "Undo",
-                    "menu": "Edit",
-                    "shortcuts": ["Ctrl+Z"],
-                    "defaults": ["Ctrl+Z"],
-                    "customized": False,
-                },
-                {
-                    "action_id": "edit.redo",
-                    "label": "Redo",
-                    "menu": "Edit",
-                    "shortcuts": ["Ctrl+Shift+Z", "Ctrl+Y"],
-                    "defaults": ["Ctrl+Shift+Z", "Ctrl+Y"],
-                    "customized": False,
-                },
-                {
-                    "action_id": "tools.palette",
-                    "label": "Command palette",
-                    "menu": "Tools",
-                    "shortcuts": ["Ctrl+K"],
-                    "defaults": ["Ctrl+K"],
-                    "customized": False,
-                },
-                {
-                    "action_id": "tools.preferences",
-                    "label": "Preferences",
-                    "menu": "Tools",
-                    "shortcuts": ["Ctrl+,"],
-                    "defaults": ["Ctrl+,"],
-                    "customized": False,
-                },
-                {
-                    "action_id": "export.graph",
-                    "label": "Export figure",
-                    "menu": "Export",
-                    "shortcuts": ["Ctrl+E"],
-                    "defaults": ["Ctrl+E"],
-                    "customized": False,
-                },
-            ],
+            "shortcuts": self._shortcut_entries(),
             "fixed": [
                 {
                     "label": "Switch workspace",
@@ -586,15 +633,149 @@ class SidecarIpc:
             ],
         }
 
-    def _op_set_shortcut(self, _req: dict[str, Any]) -> dict[str, Any]:
-        raise ValueError(
-            "shortcut rebinding is not supported by the Rust GPUI frontend yet"
-        )
+    @staticmethod
+    def _normalize_shortcut(shortcut: str) -> str:
+        text = shortcut.strip()
+        if not text:
+            return ""
+        parts = [part.strip() for part in text.split("+") if part.strip()]
+        mods = {
+            "ctrl": "Ctrl",
+            "control": "Ctrl",
+            "shift": "Shift",
+            "alt": "Alt",
+            "meta": "Meta",
+            "super": "Meta",
+        }
+        normalized: list[str] = []
+        key = ""
+        for part in parts:
+            low = part.lower()
+            if low in mods:
+                if mods[low] not in normalized:
+                    normalized.append(mods[low])
+            else:
+                key = part
+        if not key:
+            raise ValueError(f"shortcut needs a key: {shortcut!r}")
+        if len(key) == 1 and key.isalpha():
+            key = key.upper()
+        known_keys = {
+            "escape",
+            "esc",
+            "enter",
+            "return",
+            "tab",
+            "space",
+            "delete",
+            "del",
+            "backspace",
+            "home",
+            "end",
+            "pageup",
+            "pagedown",
+            "up",
+            "down",
+            "left",
+            "right",
+            "insert",
+            "f1",
+            "f2",
+            "f3",
+            "f4",
+            "f5",
+            "f6",
+            "f7",
+            "f8",
+            "f9",
+            "f10",
+            "f11",
+            "f12",
+        }
+        if len(key) > 1:
+            if key.lower() not in known_keys:
+                raise ValueError(f"invalid shortcut key: {key!r}")
+            key = key.lower()
+        order = {"Ctrl": 0, "Shift": 1, "Alt": 2, "Meta": 3}
+        normalized.sort(key=lambda m: order.get(m, 99))
+        normalized.append(key)
+        return "+".join(normalized)
 
-    def _op_reset_shortcut(self, _req: dict[str, Any]) -> dict[str, Any]:
-        raise ValueError(
-            "shortcut rebinding is not supported by the Rust GPUI frontend yet"
+    def _notify_shortcuts_changed(self) -> None:
+        with contextlib.suppress(Exception):
+            self.send_event(
+                {
+                    "event": "ui",
+                    "event_id": None,
+                    "action": "shortcuts.reload",
+                }
+            )
+
+    def _op_set_shortcut(self, req: dict[str, Any]) -> dict[str, Any]:
+        action_id = str(req.get("action_id") or "").strip()
+        if not action_id:
+            raise ValueError("set_shortcut requires 'action_id'")
+        defaults = {
+            i["action_id"]: list(i["defaults"]) for i in self._shortcut_defaults()
+        }
+        if action_id not in defaults:
+            raise ValueError(f"unknown action_id: {action_id!r}")
+        shortcut_raw = req.get("shortcut", "")
+        if isinstance(shortcut_raw, list):
+            shortcut_raw = shortcut_raw[0] if shortcut_raw else ""
+        shortcut = self._normalize_shortcut(str(shortcut_raw))
+        current = {
+            i["action_id"]: list(i["shortcuts"]) for i in self._shortcut_entries()
+        }
+        if shortcut:
+            for other_id, values in current.items():
+                if other_id == action_id:
+                    continue
+                if any(v.lower() == shortcut.lower() for v in values):
+                    raise ValueError(
+                        f"shortcut {shortcut!r} is already used by {other_id}"
+                    )
+        overrides = self._shortcut_overrides()
+        new_value = [shortcut] if shortcut else []
+        if new_value == defaults[action_id]:
+            overrides.pop(action_id, None)
+        else:
+            overrides[action_id] = new_value
+        self._write_shortcut_overrides(overrides)
+        self._notify_shortcuts_changed()
+        entry = next(
+            item for item in self._shortcut_entries() if item["action_id"] == action_id
         )
+        return {"shortcut": entry, "action": entry}
+
+    def _op_reset_shortcut(self, req: dict[str, Any]) -> dict[str, Any]:
+        action_id = str(req.get("action_id") or "").strip()
+        defaults = {
+            i["action_id"]: list(i["defaults"]) for i in self._shortcut_defaults()
+        }
+        overrides = self._shortcut_overrides()
+        if action_id:
+            if action_id not in defaults:
+                raise ValueError(f"unknown action_id: {action_id!r}")
+            overrides.pop(action_id, None)
+        else:
+            overrides.clear()
+        self._write_shortcut_overrides(overrides)
+        self._notify_shortcuts_changed()
+        entries = self._shortcut_entries()
+        result: dict[str, Any] = {
+            "reset": action_id or "all",
+            "shortcuts": entries,
+        }
+        if action_id:
+            entry = next(
+                (item for item in entries if item["action_id"] == action_id), None
+            )
+            result["shortcut"] = entry
+            result["action"] = entry
+        else:
+            result["action"] = None
+        return result
 
     def _op_ui(self, req: dict[str, Any]) -> dict[str, Any]:
         action = str(req.get("action", "state"))

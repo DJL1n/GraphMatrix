@@ -235,7 +235,10 @@ fn paint_plot(
     let plot = layout.plot;
     let style = figure_style(fig);
     let grid = rgb(style.grid_color);
-    let spine = rgb(style.ink);
+    let axis_color = hex(&fig.axis_color, style.ink);
+    let spine = rgb(axis_color);
+    let axis_width = (fig.axis_width.clamp(0.2, 20.0) as f32).max(0.2);
+    let tick_direction = fig.tick_direction.to_ascii_lowercase();
     let hover_line = rgb(style.ink_secondary);
     let line_scale = style.line_scale.max(0.5);
     let hover_visible = opts.show_readout && hover_in_view(fig);
@@ -441,14 +444,15 @@ fn paint_plot(
         },
     );
 
-    // Axes spines: dark left/bottom, pale top/right.
+    // Axes spines: L-shape (dark left/bottom, pale top/right) or full box.
+    let spine_w = axis_width * z;
     if fig.show_y_axis {
         stroke_line(
             window,
             origin,
             (plot.x, plot.y),
             (plot.x, plot.bottom()),
-            1.4 * z,
+            spine_w,
             spine,
         );
     }
@@ -457,56 +461,77 @@ fn paint_plot(
         origin,
         (plot.x, plot.bottom()),
         (plot.right(), plot.bottom()),
-        1.4 * z,
+        spine_w,
         spine,
     );
     let pale = rgb(style.grid_color);
-    stroke_line(
-        window,
-        origin,
-        (plot.x, plot.y),
-        (plot.right(), plot.y),
-        1.0 * z,
-        pale,
-    );
-    stroke_line(
-        window,
-        origin,
-        (plot.right(), plot.y),
-        (plot.right(), plot.bottom()),
-        1.0 * z,
-        pale,
-    );
+    if fig.axis_style.eq_ignore_ascii_case("box") {
+        stroke_line(
+            window,
+            origin,
+            (plot.x, plot.y),
+            (plot.right(), plot.y),
+            spine_w,
+            spine,
+        );
+        stroke_line(
+            window,
+            origin,
+            (plot.right(), plot.y),
+            (plot.right(), plot.bottom()),
+            spine_w,
+            spine,
+        );
+    } else {
+        stroke_line(
+            window,
+            origin,
+            (plot.x, plot.y),
+            (plot.right(), plot.y),
+            1.0 * z,
+            pale,
+        );
+        stroke_line(
+            window,
+            origin,
+            (plot.right(), plot.y),
+            (plot.right(), plot.bottom()),
+            1.0 * z,
+            pale,
+        );
+    }
 
     // Ticks along the bottom and left edges, following the active domains.
-    let minor = rgba((style.ink << 8) | 0x8C);
+    let minor = rgba((axis_color << 8) | 0x8C);
+    let x_tick = |len: f32| -> (f32, f32) {
+        match tick_direction.as_str() {
+            "in" => (plot.bottom() - len, plot.bottom()),
+            "inout" => (plot.bottom() - len * 0.5, plot.bottom() + len * 0.5),
+            _ => (plot.bottom(), plot.bottom() + len),
+        }
+    };
+    let y_tick = |len: f32| -> (f32, f32) {
+        match tick_direction.as_str() {
+            "in" => (plot.x, plot.x + len),
+            "inout" => (plot.x - len * 0.5, plot.x + len * 0.5),
+            _ => (plot.x - len, plot.x),
+        }
+    };
     if fig.show_minor_ticks {
         for pair in layout.x_ticks.windows(2) {
             let (a, b) = (pair[0].0, pair[1].0);
             for k in 1..5 {
                 let value = a + (b - a) * k as f64 / 5.0;
                 let x = layout.map_x(value);
-                stroke_line(
-                    window,
-                    origin,
-                    (x, plot.bottom()),
-                    (x, plot.bottom() + 2.5 * z),
-                    0.8 * z,
-                    minor,
-                );
+                let (y0, y1) = x_tick(2.5 * z);
+                stroke_line(window, origin, (x, y0), (x, y1), 0.8 * z, minor);
             }
         }
     }
     for (value, _) in &layout.x_ticks {
         let x = layout.map_x(*value);
-        stroke_line(
-            window,
-            origin,
-            (x, plot.bottom()),
-            (x, plot.bottom() + 4.5 * z),
-            1.1 * z,
-            minor,
-        );
+        let (y0, y1) = x_tick(4.5 * z);
+        stroke_line(window, origin, (x, y0), (x, y1), 1.1 * z, minor);
     }
     if fig.show_y_axis {
         if fig.show_minor_ticks {
@@ -515,27 +540,15 @@ fn paint_plot(
                 for k in 1..5 {
                     let value = a + (b - a) * k as f64 / 5.0;
                     let y = layout.map_y(value);
-                    stroke_line(
-                        window,
-                        origin,
-                        (plot.x - 2.5 * z, y),
-                        (plot.x, y),
-                        0.8 * z,
-                        minor,
-                    );
+                    let (x0, x1) = y_tick(2.5 * z);
+                    stroke_line(window, origin, (x0, y), (x1, y), 0.8 * z, minor);
                 }
             }
         }
         for (value, _) in &layout.y_ticks {
             let y = layout.map_y(*value);
-            stroke_line(
-                window,
-                origin,
-                (plot.x - 4.5 * z, y),
-                (plot.x, y),
-                1.1 * z,
-                minor,
-            );
+            let (x0, x1) = y_tick(4.5 * z);
+            stroke_line(window, origin, (x0, y), (x1, y), 1.1 * z, minor);
         }
     }
 

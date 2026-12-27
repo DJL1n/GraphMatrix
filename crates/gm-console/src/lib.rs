@@ -510,7 +510,7 @@ fn console_pane(
             600.0,
             th.text_primary(),
         ))
-        .child(badge("Python 3.12", BadgeTone::Neutral, th, 20.0))
+        .child(badge(c.session.interpreter.clone(), BadgeTone::Neutral, th, 20.0))
         .child(badge("GraphMatrixAPI", BadgeTone::Accent, th, 20.0))
         .child(div().flex_1())
         .child(
@@ -518,7 +518,7 @@ fn console_pane(
                 .font_family(FONT_MONO)
                 .text_size(px(9.5))
                 .text_color(th.text_tertiary())
-                .child("24 entries"),
+                .child(format!("{} entries", c.history.len())),
         )
         .child(
             div()
@@ -602,6 +602,15 @@ fn console_pane(
                                 .child(format!("✓ {text}")),
                         ),
                 );
+            }
+            ConsoleBlock::Error { text } => {
+                output = output.child(command_row(
+                    "!!",
+                    text,
+                    th.danger(),
+                    th.danger(),
+                    th,
+                ));
             }
             ConsoleBlock::Comment { text } => {
                 output = output.child(command_row(

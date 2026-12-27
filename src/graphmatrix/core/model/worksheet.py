@@ -22,6 +22,7 @@ class Worksheet:
     def __init__(self, name: str = "Sheet1") -> None:
         self.name = name
         self.columns: list[Column] = []
+        self.cell_formulas: dict[str, str] = {}
 
     def populate_default_columns(self, rows: int = DEFAULT_ROWS) -> Worksheet:
         """Give an empty sheet ready-to-type X and Y columns.
@@ -157,16 +158,22 @@ class Worksheet:
 
     # -- serialization -------------------------------------------------------
     def to_dict(self, *, include_data: bool = True) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "name": self.name,
             "columns": [c.to_dict(include_data=include_data) for c in self.columns],
         }
+        if self.cell_formulas:
+            payload["cell_formulas"] = dict(self.cell_formulas)
+        return payload
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> Worksheet:
         sheet = cls(payload.get("name", "Sheet1"))
         for col_payload in payload.get("columns", []):
             sheet.insert_column(Column.from_dict(col_payload))
+        raw_formulas = payload.get("cell_formulas", {})
+        if isinstance(raw_formulas, dict):
+            sheet.cell_formulas = {str(k): str(v) for k, v in raw_formulas.items()}
         return sheet
 
     def __repr__(self) -> str:  # pragma: no cover - cosmetic

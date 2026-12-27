@@ -1,5 +1,7 @@
 //! State mutations, bridge calls, inline editing and modal actions.
 
+use std::collections::HashMap;
+
 use gpui::Context;
 use gm_bridge::{AppSnapshot, Column, Figure, Plot, Row, Worksheet};
 use serde_json::{Value, json};
@@ -108,6 +110,129 @@ pub(crate) fn preferences_store_path() -> Option<std::path::PathBuf> {
     )
 }
 
+pub(crate) fn shortcuts_store_path() -> Option<std::path::PathBuf> {
+    if let Ok(config) = std::env::var("XDG_CONFIG_HOME") {
+        if !config.trim().is_empty() {
+            return Some(
+                std::path::PathBuf::from(config)
+                    .join("graphmatrix")
+                    .join("shortcuts.json"),
+            );
+        }
+    }
+    let home = std::env::var("HOME").ok()?;
+    Some(
+        std::path::PathBuf::from(home)
+            .join(".config")
+            .join("graphmatrix")
+            .join("shortcuts.json"),
+    )
+}
+
+pub(crate) fn load_shortcut_overrides() -> HashMap<String, String> {
+    let Some(path) = shortcuts_store_path() else {
+        return HashMap::new();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return HashMap::new();
+    };
+    let mut out = HashMap::new();
+    if let Some(obj) = value.as_object() {
+        for (key, val) in obj {
+            let text = match val {
+                serde_json::Value::String(s) => s.clone(),
+                serde_json::Value::Array(items) => items
+                    .first()
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                _ => continue,
+            };
+            out.insert(key.clone(), text);
+        }
+    }
+    out
+}
+
+pub(crate) fn save_shortcut_overrides(overrides: &HashMap<String, String>) {
+    let Some(path) = shortcuts_store_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut obj = serde_json::Map::new();
+    for (key, value) in overrides {
+        let arr = if value.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![serde_json::Value::String(value.clone())]
+        };
+        obj.insert(key.clone(), serde_json::Value::Array(arr));
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&serde_json::Value::Object(obj)) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+pub(crate) fn shortcut_defaults() -> Vec<(&'static str, Vec<String>)> {
+    vec![
+        ("file.save", vec!["Ctrl+S".into()]),
+        ("file.open", vec!["Ctrl+O".into()]),
+        ("edit.undo", vec!["Ctrl+Z".into()]),
+        ("edit.redo", vec!["Ctrl+Shift+Z".into(), "Ctrl+Y".into()]),
+        ("tools.palette", vec!["Ctrl+K".into()]),
+        ("tools.preferences", vec!["Ctrl+,".into()]),
+        ("export.graph", vec!["Ctrl+E".into()]),
+    ]
+}
+
+pub(crate) fn canonical_combo(key: &str, mods: &gpui::Modifiers) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if mods.control || mods.platform {
+        parts.push("Ctrl".into());
+    }
+    if mods.alt {
+        parts.push("Alt".into());
+    }
+    if mods.shift {
+        parts.push("Shift".into());
+    }
+    parts.push(key.to_string());
+    parts.join("+")
+}
+
+pub(crate) fn graph_type_id(label: &str) -> &'static str {
+    let lower = label.trim().to_lowercase();
+    if lower.contains("stack") && lower.contains("line") {
+        "stack-line"
+    } else if lower.contains("stack") {
+        "stack"
+    } else if lower.contains("double") || lower.contains("2y") {
+        "double-y"
+    } else if lower.contains("twin") {
+        "x-twin"
+    } else if lower.contains("grid") {
+        "grid"
+    } else {
+        "simple"
+    }
+}
+
+pub(crate) fn graph_type_label(id: &str) -> &'static str {
+    match id.trim().to_lowercase().as_str() {
+        "stack" => "Stack (vertical)",
+        "stack-line" => "Stacked line",
+        "double-y" => "Double Y (2Y)",
+        "x-twin" => "X-Twin",
+        "grid" => "Grid (m × n)",
+        _ => "Simple panel",
+    }
+}
+
 pub(crate) fn load_preferences() -> crate::Preferences {
     let mut prefs: crate::Preferences = preferences_store_path()
         .and_then(|path| std::fs::read_to_string(path).ok())
@@ -115,6 +240,9 @@ pub(crate) fn load_preferences() -> crate::Preferences {
         .unwrap_or_default();
     prefs.color_slots.resize(10, String::new());
     prefs.color_slots.truncate(10);
+    if prefs.plot_theme.trim().is_empty() {
+        prefs.plot_theme = "Precision Instrument".into();
+    }
     prefs
 }
 
@@ -172,6 +300,64 @@ impl GraphMatrixApp {
         if self.bridge.is_some() {
             let _ = self.rpc(method, params);
         }
+    }
+
+    pub(crate) fn effective_shortcuts(&self, action_id: &str) -> Vec<String> {
+        if let Some(value) = self.shortcut_overrides.get(action_id) {
+            if value.trim().is_empty() {
+                return Vec::new();
+            }
+            return vec![value.clone()];
+        }
+        shortcut_defaults()
+            .into_iter()
+            .find(|(id, _)| *id == action_id)
+            .map(|(_, values)| values)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn shortcut_matches(&self, action_id: &str, combo: &str) -> bool {
+        let wanted = combo.trim().to_lowercase();
+        self.effective_shortcuts(action_id)
+            .iter()
+            .any(|value| value.trim().to_lowercase() == wanted)
+    }
+
+    pub(crate) fn shortcut_action_for(&self, combo: &str) -> Option<&'static str> {
+        let wanted = combo.trim().to_lowercase();
+        for (action_id, defaults) in shortcut_defaults() {
+            let values = if let Some(override_value) = self.shortcut_overrides.get(action_id) {
+                if override_value.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    vec![override_value.clone()]
+                }
+            } else {
+                defaults
+            };
+            if values
+                .iter()
+                .any(|value| value.trim().to_lowercase() == wanted)
+            {
+                return Some(action_id);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn apply_shortcut_action(&mut self, action_id: &str, cx: &mut Context<Self>) -> bool {
+        let act = match action_id {
+            "file.save" => Act::SaveProject,
+            "file.open" => Act::OpenProject,
+            "edit.undo" => Act::Undo,
+            "edit.redo" => Act::Redo,
+            "tools.palette" => Act::ShowCommandPalette,
+            "tools.preferences" => Act::ShowPreferences,
+            "export.graph" => Act::OpenExport,
+            _ => return false,
+        };
+        self.apply_act(act, cx);
+        true
     }
 
     pub(crate) fn push_undo(&mut self) {
@@ -328,6 +514,7 @@ impl GraphMatrixApp {
             self.notify_error("Project path is empty", cx);
             return false;
         }
+        self.toast = None;
         match self.rpc("project.open", json!({ "path": path })) {
             Ok(result) => {
                 if let Some(value) = result.get("snapshot").cloned() {
@@ -403,6 +590,8 @@ impl GraphMatrixApp {
         self.show_welcome = true;
         self.workspace = Workspace::Worksheet;
         self.context_menu = None;
+        self.toast = None;
+        self.show_readout = self.prefs.show_readout;
         self.status_message = Some("New project created".into());
         cx.notify();
     }
@@ -444,6 +633,7 @@ impl GraphMatrixApp {
                     .to_string();
                 self.snapshot.project.dirty = false;
                 self.remember_recent(&saved);
+                self.toast = None;
                 self.status_message = Some(format!("Saved {saved}"));
                 cx.notify();
             }
@@ -500,8 +690,8 @@ impl GraphMatrixApp {
         }
         let fig = self.export_ready_figure();
         let options = crate::export::FigureExportOptions {
-            width_mm,
-            height_mm,
+            width_mm: fig.width_mm.max(0.001),
+            height_mm: fig.height_mm.max(0.001),
             dpi,
             transparent: self.snapshot.export.transparent,
             format: fmt_id.clone(),
@@ -539,24 +729,27 @@ impl GraphMatrixApp {
         let width_mm: f64 = self.snapshot.export.width_mm.parse().unwrap_or(180.0);
         let height_mm: f64 = self.snapshot.export.height_mm.parse().unwrap_or(120.0);
         let dpi: f64 = self.snapshot.export.resolution.parse().unwrap_or(300.0);
-        let options = crate::export::FigureExportOptions {
-            width_mm,
-            height_mm,
-            dpi,
-            transparent: self.snapshot.export.transparent,
-            format: fmt.clone(),
-        };
         let dir_path = std::path::PathBuf::from(&dir);
         let mut exported = Vec::new();
         let mut failures = Vec::new();
         for (index, fig) in self.figures.iter().enumerate() {
             let mut out_fig = fig.clone();
             out_fig.width_mm = width_mm;
-            out_fig.height_mm = height_mm;
+            out_fig.height_mm = if self.snapshot.export.match_aspect
+                && fig.width_mm > 0.0
+                && fig.height_mm > 0.0
+            {
+                (width_mm * fig.height_mm / fig.width_mm * 1000.0).round() / 1000.0
+            } else {
+                height_mm
+            };
             out_fig.dpi = dpi.round().max(1.0) as u32;
             out_fig.show_grid = self.snapshot.export.include_grid;
             if self.snapshot.export.white_print {
-                out_fig.paper_label = format!("White · {width_mm:.0} × {height_mm:.0} mm");
+                out_fig.paper_label = format!(
+                    "White · {:.0} × {:.0} mm",
+                    out_fig.width_mm, out_fig.height_mm
+                );
             }
             let stem = if out_fig.name.trim().is_empty() {
                 format!("graph_{}", index + 1)
@@ -568,6 +761,13 @@ impl GraphMatrixApp {
                     .collect()
             };
             let path = dir_path.join(format!("{stem}.{fmt}"));
+            let options = crate::export::FigureExportOptions {
+                width_mm: out_fig.width_mm.max(0.001),
+                height_mm: out_fig.height_mm.max(0.001),
+                dpi,
+                transparent: self.snapshot.export.transparent,
+                format: fmt.clone(),
+            };
             match crate::export::export_figure_file(&out_fig, &path, &options) {
                 Ok(_) => exported.push(path.display().to_string()),
                 Err(err) => failures.push(format!("{}: {err}", out_fig.name)),
@@ -619,14 +819,28 @@ impl GraphMatrixApp {
         let _ = cx;
     }
 
+    pub(crate) fn default_export_dir(&self) -> String {
+        if !self.prefs.export_dir.trim().is_empty() {
+            return expand_home(&self.prefs.export_dir);
+        }
+        let project = self.snapshot.project.path.trim();
+        if !project.is_empty() {
+            if let Some(parent) = std::path::Path::new(project).parent() {
+                if !parent.as_os_str().is_empty() {
+                    return parent.to_string_lossy().to_string();
+                }
+            }
+        }
+        std::env::current_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| ".".into())
+    }
+
     pub(crate) fn export_script(&mut self, cx: &mut Context<Self>) {
+        let dir = self.default_export_dir();
         let default_path = format!(
             "{}/{}_script.py",
-            if self.prefs.export_dir.is_empty() {
-                ".".into()
-            } else {
-                self.prefs.export_dir.clone()
-            },
+            dir.trim_end_matches('/'),
             self.snapshot.project.name.replace(' ', "_")
         );
         match self.rpc("export.script", json!({ "path": default_path })) {
@@ -650,13 +864,10 @@ impl GraphMatrixApp {
     }
 
     pub(crate) fn export_bundle(&mut self, cx: &mut Context<Self>) {
+        let dir = self.default_export_dir();
         let default_path = format!(
             "{}/{}_bundle.zip",
-            if self.prefs.export_dir.is_empty() {
-                ".".into()
-            } else {
-                self.prefs.export_dir.clone()
-            },
+            dir.trim_end_matches('/'),
             self.snapshot.project.name.replace(' ', "_")
         );
         match self.rpc("export.bundle", json!({ "path": default_path })) {
@@ -778,6 +989,7 @@ impl GraphMatrixApp {
                 kind: "Float64".into(),
                 has_formula: false,
                 width: 122.0,
+                ..Default::default()
             })
             .collect();
         let mut rows: Vec<Row> = Vec::new();
@@ -802,6 +1014,7 @@ impl GraphMatrixApp {
         ws.sheet = sheet_name.to_string();
         if !self.snapshot.project.sheets.iter().any(|s| s.name == sheet_name) {
             self.snapshot.project.sheets.push(gm_bridge::SheetRef {
+                book: "Imported".into(),
                 name: sheet_name.to_string(),
                 rows: total_rows.max(rows.len() as u32),
                 cols: cols.len() as u32,
@@ -898,7 +1111,8 @@ impl GraphMatrixApp {
                     kind: "Float64".into(),
                     has_formula: false,
                     width: 122.0,
-                },
+                ..Default::default()
+            },
                 Column {
                     letter: "B".into(),
                     name: y_name.clone(),
@@ -907,7 +1121,8 @@ impl GraphMatrixApp {
                     kind: "Float64".into(),
                     has_formula: false,
                     width: 122.0,
-                },
+                ..Default::default()
+            },
             ];
             ws.rows = rows;
             ws.total_rows = n as u32;
@@ -923,6 +1138,7 @@ impl GraphMatrixApp {
                 kind: "Float64".into(),
                 has_formula: false,
                 width: 122.0,
+                ..Default::default()
             });
             self.snapshot.worksheet.columns.push(Column {
                 letter: column_letter(y_idx),
@@ -932,6 +1148,7 @@ impl GraphMatrixApp {
                 kind: "Float64".into(),
                 has_formula: false,
                 width: 122.0,
+                ..Default::default()
             });
             let old_rows = self.snapshot.worksheet.rows.clone();
             let row_count = n.max(old_rows.len());
@@ -1056,6 +1273,7 @@ impl GraphMatrixApp {
                 kind: "Float64".into(),
                 has_formula: false,
                 width: 122.0,
+                ..Default::default()
             });
         }
         let shown = rows.min(40) as usize;
@@ -1111,16 +1329,24 @@ impl GraphMatrixApp {
         let Some(sheet) = self.snapshot.project.sheets.get(index).cloned() else {
             return;
         };
+        let target_book = if sheet.book.trim().is_empty() {
+            self.snapshot.worksheet.book.clone()
+        } else {
+            sheet.book.clone()
+        };
         self.push_undo();
         let old_name = self.snapshot.worksheet.sheet.clone();
         self.sheet_cache
             .insert(old_name, self.snapshot.worksheet.clone());
-        if let Some(cached) = self.sheet_cache.get(&sheet.name).cloned() {
+        if let Some(mut cached) = self.sheet_cache.get(&sheet.name).cloned() {
+            cached.book = target_book.clone();
             self.snapshot.worksheet = cached;
         } else {
-            self.snapshot.worksheet = self.synthesize_sheet(&sheet.name);
-            let ws = self.snapshot.worksheet.clone();
-            self.sheet_cache.insert(sheet.name.clone(), ws);
+            let mut ws = self.synthesize_sheet(&sheet.name);
+            ws.book = target_book.clone();
+            self.snapshot.worksheet = ws;
+            let cached_ws = self.snapshot.worksheet.clone();
+            self.sheet_cache.insert(sheet.name.clone(), cached_ws);
         }
         self.snapshot.worksheet.sheet_names = self
             .snapshot
@@ -1130,6 +1356,7 @@ impl GraphMatrixApp {
             .map(|s| s.name.clone())
             .collect();
         self.snapshot.project.active_sheet = index;
+        self.refresh_selected_column_props();
         self.show_welcome = false;
         self.workspace = Workspace::Worksheet;
         self.ws_scroll_x = 0.0;
@@ -1138,8 +1365,22 @@ impl GraphMatrixApp {
         self.explorer_selected_name = sheet.name.clone();
         self.bridge_best_effort(
             "session.set_active_sheet",
-            json!({ "sheet": format!("{}/{}", self.snapshot.worksheet.book, sheet.name) }),
+            json!({ "sheet": format!("{target_book}/{}", sheet.name) }),
         );
+        // Pull authoritative rows for the newly active sheet from the sidecar.
+        if self.bridge.is_some() {
+            if let Ok(snap) = self.rpc("snapshot.full", json!({})) {
+                if let Ok(snapshot) = Self::snapshot_from_value(snap) {
+                    let active_tab = self.active_tab;
+                    let ws = self.workspace;
+                    self.apply_live_snapshot(snapshot, Vec::new(), cx);
+                    self.active_tab = active_tab.min(self.figures.len().saturating_sub(1));
+                    self.workspace = ws;
+                    self.explorer_selected_kind = "sheet".into();
+                    self.explorer_selected_name = sheet.name.clone();
+                }
+            }
+        }
         self.status_message = Some(format!("Opened sheet {}", sheet.name));
         cx.notify();
     }
@@ -1147,36 +1388,51 @@ impl GraphMatrixApp {
     pub(crate) fn select_cell(&mut self, row: u32, col: u32, cx: &mut Context<Self>) {
         let row = row.max(1);
         let col = col.min(self.snapshot.worksheet.columns.len().saturating_sub(1) as u32);
-        let ws = &mut self.snapshot.worksheet;
-        ws.selection.active_row = row;
-        ws.selection.row_start = row;
-        ws.selection.row_end = row;
-        ws.selection.active_col = col;
-        ws.selection.col_start = col;
-        ws.selection.col_end = col;
-        ws.selection.column_selection = false;
-        ws.selection.selected_columns.clear();
-        self.column_anchor = None;
-        self.row_anchor = None;
-        if let Some(r) = ws.rows.iter().find(|r| r.index == row) {
-            if let Some(v) = r.cells.get(col as usize) {
-                ws.formula_value = v.clone();
-                ws.formula_text = v.clone();
+        {
+            let ws = &mut self.snapshot.worksheet;
+            ws.selection.active_row = row;
+            ws.selection.row_start = row;
+            ws.selection.row_end = row;
+            ws.selection.active_col = col;
+            ws.selection.col_start = col;
+            ws.selection.col_end = col;
+            ws.selection.column_selection = false;
+            ws.selection.selected_columns.clear();
+            self.column_anchor = None;
+            self.row_anchor = None;
+            if let Some(r) = ws.rows.iter().find(|r| r.index == row) {
+                if let Some(v) = r.cells.get(col as usize) {
+                    ws.formula_value = v.clone();
+                    ws.formula_text = v.clone();
+                } else {
+                    ws.formula_value.clear();
+                    ws.formula_text.clear();
+                }
             } else {
                 ws.formula_value.clear();
                 ws.formula_text.clear();
             }
-        } else {
-            ws.formula_value.clear();
-            ws.formula_text.clear();
+            ws.active_cell = format!("{}{}", column_letter(col as usize), row);
         }
-        ws.active_cell = format!("{}{}", column_letter(col as usize), row);
-        let col_info = ws.columns.get(col as usize).cloned();
-        if let Some(col_info) = col_info {
-            ws.column_props.name = col_info.name.clone();
-            ws.column_props.units = col_info.units.clone();
-            ws.meta_title = format!("Column {} · {}", col_info.letter, col_info.name);
-        }
+        self.refresh_selected_column_props();
+        let sheet_label = format!(
+            "{}/{}",
+            self.snapshot.worksheet.book, self.snapshot.worksheet.sheet
+        );
+        self.bridge_best_effort(
+            "worksheet.select",
+            json!({
+                "sheet": sheet_label,
+                "active_row": row,
+                "active_col": col,
+                "row_start": row,
+                "row_end": row,
+                "col_start": col,
+                "col_end": col,
+                "column_selection": false,
+                "selected_columns": [],
+            }),
+        );
         self.explorer_selected_kind = "sheet".into();
         self.explorer_selected_name = self.snapshot.worksheet.sheet.clone();
         cx.notify();
@@ -1186,26 +1442,200 @@ impl GraphMatrixApp {
         self.snapshot.worksheet.selection.active_col as usize
     }
 
-    pub(crate) fn worksheet_recompute_counts(&mut self) {
-        let ws = &mut self.snapshot.worksheet;
-        ws.numeric_count = ws
-            .columns
+    pub(crate) fn refresh_selected_column_props(&mut self) {
+        let ws = &self.snapshot.worksheet;
+        let col_idx = ws.selection.active_col as usize;
+        let Some(col) = ws.columns.get(col_idx).cloned() else {
+            return;
+        };
+        let unit_text = if col.units.trim().is_empty() {
+            "unitless".to_string()
+        } else {
+            col.units.clone()
+        };
+        let decimals = if col.decimals.trim().is_empty() {
+            "4".to_string()
+        } else {
+            col.decimals.clone()
+        };
+        let values: Vec<f64> = ws
+            .rows
             .iter()
-            .filter(|c| c.kind != "Text")
-            .count() as u32;
-        ws.formula_count = ws.columns.iter().filter(|c| c.has_formula).count() as u32;
-        if let Some(col) = ws.columns.get(ws.selection.active_col as usize) {
-            ws.column_props.name = col.name.clone();
-            ws.column_props.units = col.units.clone();
-            ws.meta_title = format!("Column {} · {}", col.letter, col.name);
-            ws.meta_detail = format!(
-                "{} · {} · {} decimals · {} values",
-                col.kind,
-                if col.units.is_empty() { "unitless" } else { &col.units },
-                ws.column_props.decimals,
-                ws.total_rows
-            );
+            .filter_map(|r| {
+                r.cells
+                    .get(col_idx)
+                    .and_then(|c| c.trim().parse::<f64>().ok())
+            })
+            .filter(|v| v.is_finite())
+            .collect();
+        let metrics = if values.is_empty() {
+            vec![
+                gm_bridge::Metric { label: "MIN".into(), value: "–".into(), caption: String::new() },
+                gm_bridge::Metric { label: "MAX".into(), value: "–".into(), caption: String::new() },
+                gm_bridge::Metric { label: "MEAN".into(), value: "–".into(), caption: String::new() },
+                gm_bridge::Metric { label: "STD DEV".into(), value: "–".into(), caption: String::new() },
+            ]
+        } else {
+            let n = values.len() as f64;
+            let mean = values.iter().sum::<f64>() / n;
+            let var = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / n;
+            let min = values.iter().cloned().fold(f64::INFINITY, f64::min);
+            let max = values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+            vec![
+                gm_bridge::Metric { label: "MIN".into(), value: format!("{min:.4}"), caption: String::new() },
+                gm_bridge::Metric { label: "MAX".into(), value: format!("{max:.4}"), caption: String::new() },
+                gm_bridge::Metric { label: "MEAN".into(), value: format!("{mean:.4}"), caption: String::new() },
+                gm_bridge::Metric { label: "STD DEV".into(), value: format!("{:.4}", var.sqrt()), caption: String::new() },
+            ]
+        };
+        let ws_mut = &mut self.snapshot.worksheet;
+        ws_mut.column_props.name = col.name.clone();
+        ws_mut.column_props.kind = if col.kind == "Text" { "text".into() } else { "numeric".into() };
+        ws_mut.column_props.units = col.units.clone();
+        ws_mut.column_props.decimals = decimals.clone();
+        ws_mut.column_props.comment = col.comment.clone();
+        let (derived_start, derived_stop, derived_step) = if values.is_empty() {
+            ("0".to_string(), "10".to_string(), "1".to_string())
+        } else {
+            let min = values.iter().cloned().fold(f64::INFINITY, f64::min);
+            let max = values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+            let step = if values.len() > 1 && max > min {
+                (max - min) / (values.len() - 1) as f64
+            } else {
+                1.0
+            };
+            (format!("{min}"), format!("{max}"), format!("{step}"))
+        };
+        ws_mut.column_props.fill_start = if col.fill_start.is_empty() { derived_start } else { col.fill_start.clone() };
+        ws_mut.column_props.fill_stop = if col.fill_stop.is_empty() { derived_stop } else { col.fill_stop.clone() };
+        ws_mut.column_props.fill_step = if col.fill_step.is_empty() { derived_step } else { col.fill_step.clone() };
+        ws_mut.column_props.formula_display = if col.formula.trim().is_empty() {
+            String::new()
+        } else {
+            format!("= {}", col.formula.trim_start_matches('=').trim())
+        };
+        let start = ws_mut.column_props.fill_start.clone();
+        let stop = ws_mut.column_props.fill_stop.clone();
+        let step = ws_mut.column_props.fill_step.clone();
+        ws_mut.column_props.fill_preview = if values.is_empty() {
+            format!("Linear ramp · start {start} · stop {stop} · step {step}")
+        } else {
+            format!("Linear ramp · {} values · preview {start} → {stop} · step {step}", values.len())
+        };
+        ws_mut.meta_title = format!("Column {} · {}", col.letter, col.name);
+        ws_mut.meta_detail = format!(
+            "{} · {} · {} decimals · {} values",
+            col.kind,
+            unit_text,
+            decimals,
+            ws_mut.total_rows
+        );
+        ws_mut.metrics = metrics;
+    }
+
+    pub(crate) fn worksheet_recompute_counts(&mut self) {
+        {
+            let ws = &mut self.snapshot.worksheet;
+            ws.numeric_count = ws
+                .columns
+                .iter()
+                .filter(|c| c.kind != "Text")
+                .count() as u32;
+            ws.formula_count = ws.columns.iter().filter(|c| c.has_formula).count() as u32;
         }
+        self.refresh_selected_column_props();
+    }
+
+    pub(crate) fn worksheet_apply_cell_formula(&mut self, expression: &str, cx: &mut Context<Self>) {
+        let expr = expression.trim().to_string();
+        if expr.is_empty() {
+            self.status_message = Some("Formula error: formula is empty".into());
+            cx.notify();
+            return;
+        }
+        let row = self.snapshot.worksheet.selection.active_row.max(1);
+        let col = self.selected_column_index();
+        let col_letter = self
+            .snapshot
+            .worksheet
+            .columns
+            .get(col)
+            .map(|c| c.letter.clone())
+            .unwrap_or_else(|| "A".into());
+        let cell = format!("{}{}", col_letter, row);
+        let sheet = format!(
+            "{}/{}",
+            self.snapshot.worksheet.book, self.snapshot.worksheet.sheet
+        );
+        let mut value: Option<f64> = None;
+        let mut bridge_error: Option<String> = None;
+        match self.rpc(
+            "worksheet.formula",
+            json!({
+                "formula": expr,
+                "column": col_letter,
+                "a1": cell,
+                "row": row.saturating_sub(1),
+                "col": col,
+                "sheet": sheet,
+            }),
+        ) {
+            Ok(result) => {
+                if let Some(arr) = result.get("values").and_then(Value::as_array) {
+                    value = arr.first().and_then(Value::as_f64);
+                }
+            }
+            Err(err) => bridge_error = Some(err),
+        }
+        if value.is_none() && bridge_error.is_some() {
+            match self.eval_formula_local(&expr) {
+                Ok(values) => {
+                    if let Some(v) = values.get((row.saturating_sub(1)) as usize) {
+                        value = Some(*v);
+                    }
+                }
+                Err(local_err) => {
+                    let msg = bridge_error.unwrap_or(local_err);
+                    self.notify_error(format!("Formula error: {msg}"), cx);
+                    return;
+                }
+            }
+        }
+        let value = value.unwrap_or(f64::NAN);
+        let decimals: usize = self
+            .snapshot
+            .worksheet
+            .column_props
+            .decimals
+            .parse()
+            .unwrap_or(4);
+        let formatted = if value.is_finite() {
+            format!("{value:.decimals$}")
+        } else {
+            String::new()
+        };
+        self.push_undo();
+        {
+            let ws = &mut self.snapshot.worksheet;
+            if let Some(r) = ws.rows.iter_mut().find(|r| r.index == row) {
+                while r.cells.len() <= col {
+                    r.cells.push(String::new());
+                }
+                r.cells[col] = formatted.clone();
+            }
+            ws.formula_text = expr.clone();
+            ws.formula_value = formatted.clone();
+            if let Some(c) = ws.columns.get_mut(col) {
+                c.has_formula = true;
+                c.formula = expr.clone();
+            }
+            ws.column_props.formula_display = format!("= {}", expr.trim_start_matches('='));
+        }
+        self.worksheet_recompute_counts();
+        self.mark_dirty();
+        self.refresh_sheet_cache();
+        self.status_message = Some(format!("Formula applied to {cell} = {formatted}"));
+        cx.notify();
     }
 
     pub(crate) fn worksheet_apply_formula(&mut self, expression: &str, cx: &mut Context<Self>) {
@@ -1283,7 +1713,7 @@ impl GraphMatrixApp {
         }
         if let Some(col) = self.snapshot.worksheet.columns.get_mut(col_idx) {
             col.has_formula = true;
-            col.name = col.name.clone();
+            col.formula = expr.clone();
         }
         self.snapshot.worksheet.formula_text = expr.clone();
         self.snapshot.worksheet.column_props.formula_display = format!(
@@ -1354,39 +1784,69 @@ impl GraphMatrixApp {
             .get(col_idx)
             .map(|c| c.letter.clone())
             .unwrap_or_else(|| "A".into());
-        self.bridge_best_effort(
+        let normalized = if field == "col_type" {
+            let raw = value.trim();
+            match raw.to_lowercase().as_str() {
+                "x" => "X",
+                "y" => "Y",
+                "text" => "Text",
+                "label" => "Label",
+                "-" | "disregard" => "Disregard",
+                "z" => "Z",
+                _ => raw,
+            }
+            .to_string()
+        } else {
+            value.to_string()
+        };
+        let field_param = if field == "decimals" { "decimal" } else { field };
+        match self.rpc(
             "worksheet.column_field",
             json!({
-                "field": if field == "decimals" { "decimal" } else { field },
-                "value": value,
+                "field": field_param,
+                "value": normalized,
                 "column": col_letter,
                 "sheet": format!("{}/{}", self.snapshot.worksheet.book, sheet_name),
             }),
-        );
+        ) {
+            Ok(_) => {}
+            Err(err) if self.bridge.is_some() => {
+                self.notify_error(format!("Column edit failed: {err}"), cx);
+                return;
+            }
+            Err(_) => {}
+        }
         match field {
             "name" => {
                 if let Some(col) = self.snapshot.worksheet.columns.get_mut(col_idx) {
-                    col.name = value.to_string();
+                    col.name = normalized.clone();
                 }
-                self.snapshot.worksheet.column_props.name = value.to_string();
+                self.snapshot.worksheet.column_props.name = normalized.clone();
             }
             "units" => {
                 if let Some(col) = self.snapshot.worksheet.columns.get_mut(col_idx) {
-                    col.units = value.to_string();
+                    col.units = normalized.clone();
                 }
-                self.snapshot.worksheet.column_props.units = value.to_string();
+                self.snapshot.worksheet.column_props.units = normalized.clone();
             }
-            "comment" => self.snapshot.worksheet.column_props.comment = value.to_string(),
-            "decimals" => self.snapshot.worksheet.column_props.decimals = value.to_string(),
+            "comment" => {
+                if let Some(col) = self.snapshot.worksheet.columns.get_mut(col_idx) {
+                    col.comment = normalized.clone();
+                }
+                self.snapshot.worksheet.column_props.comment = normalized.clone();
+            }
+            "decimals" => {
+                if let Some(col) = self.snapshot.worksheet.columns.get_mut(col_idx) {
+                    col.decimals = normalized.clone();
+                }
+                self.snapshot.worksheet.column_props.decimals = normalized.clone();
+            }
             "col_type" => {
                 if let Some(col) = self.snapshot.worksheet.columns.get_mut(col_idx) {
-                    col.role = match value {
-                        "x" | "X" => "X".into(),
-                        "y" | "Y" => "Y".into(),
-                        _ => value.to_string(),
-                    };
+                    col.role = if normalized == "Disregard" { "-".into() } else { normalized.clone() };
+                    col.kind = if normalized == "Text" || normalized == "Label" { "Text".into() } else { "Float64".into() };
                 }
-                self.snapshot.worksheet.column_props.kind = value.to_string();
+                self.snapshot.worksheet.column_props.kind = if normalized == "Text" { "text".into() } else { "numeric".into() };
             }
             _ => {}
         }
@@ -1399,29 +1859,60 @@ impl GraphMatrixApp {
                 .get_mut(col_idx)
             {
                 if field == "name" {
-                    explorer_col.name = value.to_string();
+                    explorer_col.name = normalized.clone();
                 } else {
-                    explorer_col.units = value.to_string();
+                    explorer_col.units = normalized.clone();
                 }
             }
         }
         self.worksheet_recompute_counts();
         self.mark_dirty();
+        self.status_message = Some(match field {
+            "name" => format!("Column name → {normalized}"),
+            "units" => format!("Column units → {normalized}"),
+            "comment" => "Column comment saved".to_string(),
+            "decimals" => format!("Column decimals → {normalized}"),
+            "col_type" => format!("Column type → {normalized}"),
+            _ => "Column updated".to_string(),
+        });
         cx.notify();
     }
 
     pub(crate) fn worksheet_row_op(&mut self, op: &str, index: Option<u32>, cx: &mut Context<Self>) {
+        match op {
+            "insert_col" => {
+                let col_idx = self.selected_column_index();
+                match index {
+                    Some(0) => self.worksheet_insert_column_at(col_idx, None, cx),
+                    Some(1) => self.worksheet_insert_column_at(col_idx + 1, None, cx),
+                    _ => self.worksheet_append_column(cx),
+                }
+                return;
+            }
+            "delete_col" => {
+                self.worksheet_delete_selected_columns(cx);
+                return;
+            }
+            _ => {}
+        }
         self.push_undo();
         let active_row = self.snapshot.worksheet.selection.active_row.max(1);
         let row_idx = index.unwrap_or(active_row);
-        let col_idx = self.selected_column_index();
+        let sheet_label = format!(
+            "{}/{}",
+            self.snapshot.worksheet.book, self.snapshot.worksheet.sheet
+        );
         self.bridge_best_effort(
             "worksheet.row_col_op",
-            json!({ "op": op, "index": row_idx.saturating_sub(1), "count": 1 }),
+            json!({
+                "op": op,
+                "index": row_idx.saturating_sub(1),
+                "count": 1,
+                "sheet": sheet_label,
+            }),
         );
         match op {
             "insert_row" => {
-                let zero = (row_idx.saturating_sub(1)) as usize;
                 let pos = self
                     .snapshot
                     .worksheet
@@ -1442,7 +1933,7 @@ impl GraphMatrixApp {
                     row.index = (i + 1) as u32;
                 }
                 self.snapshot.worksheet.total_rows += 1;
-                let _ = zero;
+                self.status_message = Some(format!("Inserted row at {row_idx}"));
             }
             "delete_row" => {
                 if self.snapshot.worksheet.rows.len() > 1 {
@@ -1459,67 +1950,12 @@ impl GraphMatrixApp {
                     }
                     self.snapshot.worksheet.total_rows =
                         self.snapshot.worksheet.total_rows.saturating_sub(1);
-                }
-            }
-            "insert_col" => {
-                let insert_at = index
-                    .map(|_| col_idx + 1)
-                    .unwrap_or(self.snapshot.worksheet.columns.len());
-                let insert_at = insert_at.min(self.snapshot.worksheet.columns.len());
-                let name = format!("Y{}", self.snapshot.worksheet.columns.len());
-                self.snapshot.worksheet.columns.insert(
-                    insert_at,
-                    Column {
-                        letter: column_letter(insert_at),
-                        name,
-                        role: "Y".into(),
-                        units: String::new(),
-                        kind: "Float64".into(),
-                        has_formula: false,
-                        width: 100.0,
-                    },
-                );
-                for row in self.snapshot.worksheet.rows.iter_mut() {
-                    if row.cells.len() < self.snapshot.worksheet.columns.len() {
-                        row.cells.insert(insert_at.min(row.cells.len()), String::new());
-                    }
-                }
-                for (i, col) in self.snapshot.worksheet.columns.iter_mut().enumerate() {
-                    col.letter = column_letter(i);
-                }
-            }
-            "delete_col" => {
-                if self.snapshot.worksheet.columns.len() > 1 {
-                    let idx = col_idx.min(self.snapshot.worksheet.columns.len() - 1);
-                    self.snapshot.worksheet.columns.remove(idx);
-                    for row in self.snapshot.worksheet.rows.iter_mut() {
-                        if idx < row.cells.len() {
-                            row.cells.remove(idx);
-                        }
-                    }
-                    for (i, col) in self.snapshot.worksheet.columns.iter_mut().enumerate() {
-                        col.letter = column_letter(i);
-                    }
-                    self.snapshot.worksheet.selection.active_col =
-                        idx.min(self.snapshot.worksheet.columns.len().saturating_sub(1)) as u32;
-                    self.snapshot.worksheet.selection.col_start =
-                        self.snapshot.worksheet.selection.active_col;
-                    self.snapshot.worksheet.selection.col_end =
-                        self.snapshot.worksheet.selection.active_col;
+                    self.status_message = Some(format!("Deleted row {row_idx}"));
                 }
             }
             _ => {}
         }
-        if let Some(sheet) = self
-            .snapshot
-            .project
-            .sheets
-            .iter_mut()
-            .find(|s| s.name == self.snapshot.worksheet.sheet)
-        {
-            sheet.rows = self.snapshot.worksheet.total_rows;
-            sheet.cols = self.snapshot.worksheet.columns.len() as u32;
-        }
+        self.project_sheet_size_sync();
         self.worksheet_recompute_counts();
         self.mark_dirty();
         self.refresh_sheet_cache();
@@ -1528,7 +1964,7 @@ impl GraphMatrixApp {
 
     pub(crate) fn worksheet_fill_column(&mut self, cx: &mut Context<Self>) {
         let rows = self.snapshot.worksheet.rows.len().max(1);
-        self.worksheet_fill_with_count(rows, cx);
+        self.worksheet_fill_with_count(rows, true, cx);
     }
 
     pub(crate) fn refresh_sheet_cache(&mut self) {
@@ -1634,19 +2070,38 @@ impl GraphMatrixApp {
         self.row_anchor = None;
         let info = self.snapshot.worksheet.columns.get(col as usize).cloned();
         if let Some(info) = info {
-            let ws = &mut self.snapshot.worksheet;
-            ws.active_cell = format!("{}1", info.letter);
-            ws.formula_value = ws
-                .rows
-                .first()
-                .and_then(|r| r.cells.get(col as usize))
-                .cloned()
-                .unwrap_or_default();
-            ws.formula_text = ws.formula_value.clone();
-            ws.column_props.name = info.name.clone();
-            ws.column_props.units = info.units.clone();
-            ws.meta_title = format!("Column {} · {}", info.letter, info.name);
+            {
+                let ws = &mut self.snapshot.worksheet;
+                ws.active_cell = format!("{}1", info.letter);
+                ws.formula_value = ws
+                    .rows
+                    .first()
+                    .and_then(|r| r.cells.get(col as usize))
+                    .cloned()
+                    .unwrap_or_default();
+                ws.formula_text = ws.formula_value.clone();
+            }
+            self.refresh_selected_column_props();
+            let sel = self.snapshot.worksheet.selection.clone();
             let selected = self.selected_column_indices();
+            let sheet_label = format!(
+                "{}/{}",
+                self.snapshot.worksheet.book, self.snapshot.worksheet.sheet
+            );
+            self.bridge_best_effort(
+                "worksheet.select",
+                json!({
+                    "sheet": sheet_label,
+                    "active_row": 1,
+                    "active_col": col,
+                    "row_start": 1,
+                    "row_end": total,
+                    "col_start": sel.col_start,
+                    "col_end": sel.col_end,
+                    "column_selection": true,
+                    "selected_columns": selected,
+                }),
+            );
             self.status_message = Some(if selected.len() == 1 {
                 format!("Column {} selected · {} rows", info.name, total)
             } else {
@@ -1701,10 +2156,31 @@ impl GraphMatrixApp {
             .and_then(|r| r.cells.first())
             .cloned()
             .unwrap_or_default();
-        let ws = &mut self.snapshot.worksheet;
-        ws.active_cell = format!("A{row}");
-        ws.formula_value = cell_val.clone();
-        ws.formula_text = cell_val;
+        {
+            let ws = &mut self.snapshot.worksheet;
+            ws.active_cell = format!("A{row}");
+            ws.formula_value = cell_val.clone();
+            ws.formula_text = cell_val;
+        }
+        self.refresh_selected_column_props();
+        let sheet_label = format!(
+            "{}/{}",
+            self.snapshot.worksheet.book, self.snapshot.worksheet.sheet
+        );
+        self.bridge_best_effort(
+            "worksheet.select",
+            json!({
+                "sheet": sheet_label,
+                "active_row": row,
+                "active_col": 0,
+                "row_start": row,
+                "row_end": row,
+                "col_start": 0,
+                "col_end": col_count.saturating_sub(1),
+                "column_selection": false,
+                "selected_columns": [],
+            }),
+        );
         self.status_message = Some(format!("Row {row} selected"));
         cx.notify();
     }
@@ -1834,14 +2310,25 @@ impl GraphMatrixApp {
         }
         let insert_at = insert_at.min(count);
         self.push_undo();
-        self.bridge_best_effort(
-            "worksheet.row_col_op",
-            json!({"op": "insert_col", "index": insert_at, "count": 1}),
-        );
         let name = name
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
             .unwrap_or_else(|| format!("Y{}", count + 1));
+        let sheet_label = format!(
+            "{}/{}",
+            self.snapshot.worksheet.book, self.snapshot.worksheet.sheet
+        );
+        self.bridge_best_effort(
+            "worksheet.row_col_op",
+            json!({
+                "op": "insert_col",
+                "index": insert_at,
+                "count": 1,
+                "name": name,
+                "role": "Y",
+                "sheet": sheet_label,
+            }),
+        );
         self.snapshot.worksheet.columns.insert(
             insert_at,
             Column {
@@ -1852,6 +2339,7 @@ impl GraphMatrixApp {
                 kind: "Float64".into(),
                 has_formula: false,
                 width: 122.0,
+                ..Default::default()
             },
         );
         for (i, col) in self.snapshot.worksheet.columns.iter_mut().enumerate() {
@@ -1940,6 +2428,87 @@ impl GraphMatrixApp {
         cx.notify();
     }
 
+    pub(crate) fn move_selected_column(&mut self, direction: i32, cx: &mut Context<Self>) {
+        let idx = self.selected_column_index();
+        let count = self.snapshot.worksheet.columns.len();
+        if count == 0 {
+            return;
+        }
+        let target = idx as i32 + direction;
+        if target < 0 || target >= count as i32 {
+            cx.notify();
+            return;
+        }
+        let target = target as usize;
+        let sheet_label = format!(
+            "{}/{}",
+            self.snapshot.worksheet.book, self.snapshot.worksheet.sheet
+        );
+        if self.bridge.is_some() {
+            if let Err(err) = self.rpc(
+                "worksheet.move_column",
+                json!({"from": idx, "to": target, "sheet": sheet_label}),
+            ) {
+                self.notify_error(format!("Move column failed: {err}"), cx);
+                return;
+            }
+        }
+        self.push_undo();
+        self.snapshot.worksheet.columns.swap(idx, target);
+        for row in self.snapshot.worksheet.rows.iter_mut() {
+            while row.cells.len() < count {
+                row.cells.push(String::new());
+            }
+            row.cells.swap(idx, target);
+        }
+        for (i, col) in self.snapshot.worksheet.columns.iter_mut().enumerate() {
+            col.letter = column_letter(i);
+        }
+        let new_idx = target as u32;
+        {
+            let ws = &mut self.snapshot.worksheet;
+            ws.selection.active_col = new_idx;
+            ws.selection.col_start = new_idx;
+            ws.selection.col_end = new_idx;
+            ws.selection.column_selection = true;
+            ws.selection.selected_columns = vec![new_idx];
+            let info = ws.columns.get(target).cloned();
+            if let Some(info) = info {
+                ws.active_cell = format!("{}1", info.letter);
+                ws.formula_value = ws
+                    .rows
+                    .first()
+                    .and_then(|r| r.cells.get(target))
+                    .cloned()
+                    .unwrap_or_default();
+                ws.formula_text = ws.formula_value.clone();
+            }
+        }
+        self.column_anchor = Some(target);
+        self.worksheet_recompute_counts();
+        self.mark_dirty();
+        self.refresh_sheet_cache();
+        self.bridge_best_effort(
+            "worksheet.select",
+            json!({
+                "sheet": sheet_label,
+                "active_row": 1,
+                "active_col": target,
+                "col_start": target,
+                "col_end": target,
+                "row_start": 1,
+                "row_end": self.snapshot.worksheet.total_rows.max(1),
+                "column_selection": true,
+                "selected_columns": [target],
+            }),
+        );
+        self.status_message = Some(format!(
+            "Moved column to position {}",
+            target + 1
+        ));
+        cx.notify();
+    }
+
     pub(crate) fn project_sheet_size_sync(&mut self) {
         let name = self.snapshot.worksheet.sheet.clone();
         let rows = self.snapshot.worksheet.total_rows;
@@ -1975,10 +2544,10 @@ impl GraphMatrixApp {
             props.fill_stop = format!("{stop}");
         }
         let rows_count = count.unwrap_or(self.snapshot.worksheet.rows.len()).max(1);
-        self.worksheet_fill_with_count(rows_count, cx);
+        self.worksheet_fill_with_count(rows_count, false, cx);
     }
 
-    pub(crate) fn worksheet_fill_with_count(&mut self, rows_count: usize, cx: &mut Context<Self>) {
+    pub(crate) fn worksheet_fill_with_count(&mut self, rows_count: usize, respect_step: bool, cx: &mut Context<Self>) {
         let col_idx = self.selected_column_index();
         let start: f64 = self
             .snapshot
@@ -1994,6 +2563,12 @@ impl GraphMatrixApp {
             .fill_stop
             .parse()
             .unwrap_or(10.0);
+        let step_text = self.snapshot.worksheet.column_props.fill_step.clone();
+        let parsed_step = step_text.trim().parse::<f64>().ok();
+        let step = match parsed_step {
+            Some(v) if respect_step && v.is_finite() && v.abs() > 1e-12 => Some(v),
+            _ => None,
+        };
         let decimals: usize = self
             .snapshot
             .worksheet
@@ -2002,7 +2577,30 @@ impl GraphMatrixApp {
             .parse()
             .unwrap_or(4);
         self.push_undo();
-        let rows_needed = rows_count.max(1);
+        let values: Vec<f64> = if let Some(step_value) = step {
+            let span = (stop - start) / step_value;
+            if span < -1e-9 {
+                Vec::new()
+            } else {
+                let count = (span + 1e-9).floor() as i64 + 1;
+                let count = count.clamp(1, 1_000_000) as usize;
+                (0..count)
+                    .map(|i| start + step_value * i as f64)
+                    .collect()
+            }
+        } else {
+            let rows_needed = rows_count.max(1);
+            (0..rows_needed)
+                .map(|i| {
+                    if rows_needed <= 1 {
+                        start
+                    } else {
+                        start + (stop - start) * i as f64 / (rows_needed - 1) as f64
+                    }
+                })
+                .collect()
+        };
+        let rows_needed = values.len().max(1);
         while self.snapshot.worksheet.rows.len() < rows_needed {
             let idx = self.snapshot.worksheet.rows.len() as u32 + 1;
             self.snapshot.worksheet.rows.push(Row {
@@ -2014,15 +2612,6 @@ impl GraphMatrixApp {
         if rows_needed as u32 > self.snapshot.worksheet.total_rows {
             self.snapshot.worksheet.total_rows = rows_needed as u32;
         }
-        let values: Vec<f64> = (0..rows_needed)
-            .map(|i| {
-                if rows_needed <= 1 {
-                    start
-                } else {
-                    start + (stop - start) * i as f64 / (rows_needed - 1) as f64
-                }
-            })
-            .collect();
         let sheet_label = format!(
             "{}/{}",
             self.snapshot.worksheet.book, self.snapshot.worksheet.sheet
@@ -2032,6 +2621,7 @@ impl GraphMatrixApp {
             json!({
                 "start": start,
                 "stop": stop,
+                "step": if respect_step { step_text.clone() } else { String::new() },
                 "count": rows_needed,
                 "row": 0,
                 "col": col_idx,
@@ -2048,23 +2638,34 @@ impl GraphMatrixApp {
         }
         if let Some(col) = self.snapshot.worksheet.columns.get_mut(col_idx) {
             col.has_formula = false;
+            col.formula.clear();
         }
-        let step = if rows_needed > 1 {
-            (stop - start) / (rows_needed - 1) as f64
+        let actual_step = if values.len() > 1 {
+            values[1] - values[0]
         } else {
-            0.0
+            step.unwrap_or(0.0)
         };
-        let props = &mut self.snapshot.worksheet.column_props;
-        props.fill_step = format!("{step:.4}");
-        props.fill_preview = format!(
-            "Linear ramp · {rows_needed} values · preview {start:.decimals$} → {stop:.decimals$}"
+        let preview_text = format!(
+            "Linear ramp · {} values · preview {start} → {stop} step {actual_step:.4}",
+            values.len()
         );
+        let props = &mut self.snapshot.worksheet.column_props;
+        props.fill_start = format!("{start}");
+        props.fill_stop = format!("{stop}");
+        props.fill_step = format!("{actual_step:.4}");
+        props.fill_preview = preview_text.clone();
+        if let Some(col) = self.snapshot.worksheet.columns.get_mut(col_idx) {
+            col.fill_start = format!("{start}");
+            col.fill_stop = format!("{stop}");
+            col.fill_step = format!("{actual_step:.4}");
+        }
         self.project_sheet_size_sync();
         self.worksheet_recompute_counts();
         self.mark_dirty();
         self.refresh_sheet_cache();
         self.status_message = Some(format!(
-            "Filled column with {rows_needed} values ({start} → {stop})"
+            "Filled column with {} values ({start} → {stop})",
+            values.len()
         ));
         cx.notify();
     }
@@ -2403,6 +3004,7 @@ impl GraphMatrixApp {
             "0C8C93", "D8524F", "6B5BE0", "F5B455", "4FA6D9", "C77DBA", "7AB87A", "8B95A7",
         ];
         let mut labels: Vec<String> = Vec::new();
+        let mut new_plots: Vec<(String, String, String, String, bool)> = Vec::new();
         for (x_col_idx, y_col_idx) in pairs {
             let points: Vec<[f64; 2]> = ws
                 .rows
@@ -2436,9 +3038,9 @@ impl GraphMatrixApp {
                     style_kind: "line+symbol".into(),
                     legend: legend.clone(),
                     color: color.clone(),
-                    symbol: "circle".into(),
+                    symbol: "o".into(),
                     points,
-line_width: 2.0,
+                    line_width: 2.0,
                     symbol_size: 7.0,
                     line_style: "solid".into(),
                     hidden: false,
@@ -2446,9 +3048,10 @@ line_width: 2.0,
                 });
                 fig.legend.push(gm_bridge::LegendEntry {
                     name: legend.clone(),
-                    color,
+                    color: color.clone(),
                     symbol: true,
                 });
+                new_plots.push((x_name.clone(), legend.clone(), legend.clone(), color, true));
             }
             labels.push(format!("{legend} vs {x_name}"));
         }
@@ -2489,20 +3092,25 @@ line_width: 2.0,
                 .to_string();
         }
         let sheet = format!("{}/{}", ws.book, ws.sheet);
-        let x_name = ws
-            .columns
-            .get(x_idx)
-            .map(|c| c.name.clone())
-            .unwrap_or_else(|| "X".into());
-        let first_y_name = ws
-            .columns
-            .get(first_y)
-            .map(|c| c.name.clone())
-            .unwrap_or_else(|| "Y".into());
-        self.bridge_best_effort(
-            "graph.add_plot",
-            json!({"sheet": sheet, "x": x_name, "y": first_y_name, "legend": first_y_name}),
-        );
+        for (x_name, y_name, legend, color, symbol) in new_plots {
+            self.bridge_best_effort(
+                "graph.add_plot",
+                json!({
+                    "sheet": sheet,
+                    "x": x_name,
+                    "y": y_name,
+                    "legend": legend,
+                    "x_label": x_name,
+                    "y_label": y_name,
+                    "style": "line+symbol",
+                    "color": color,
+                    "symbol": if symbol { "o" } else { "" },
+                    "line_width": 2.0,
+                    "symbol_size": 7.0,
+                    "line_style": "solid",
+                }),
+            );
+        }
         self.sync_figures();
         self.mark_dirty();
         self.show_welcome = false;
@@ -2516,20 +3124,37 @@ line_width: 2.0,
 
     pub(crate) fn add_sheet(&mut self, cx: &mut Context<Self>) {
         self.push_undo();
-        let mut n = self.snapshot.project.sheets.len() + 1;
-        let mut name = format!("Sheet{n}");
-        while self.snapshot.project.sheets.iter().any(|s| s.name == name) {
-            n += 1;
-            name = format!("Sheet{n}");
-        }
         let book = self.snapshot.worksheet.book.clone();
+        let mut name = String::new();
+        if self.bridge.is_some() {
+            match self.rpc("worksheet.add", json!({"book": book})) {
+                Ok(result) => {
+                    name = result.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                }
+                Err(err) => {
+                    self.notify_error(format!("Add sheet failed: {err}"), cx);
+                    return;
+                }
+            }
+        }
+        if name.is_empty() {
+            let mut n = self.snapshot.project.sheets.len() + 1;
+            name = format!("Sheet{n}");
+            while self.snapshot.project.sheets.iter().any(|s| s.name == name) {
+                n += 1;
+                name = format!("Sheet{n}");
+            }
+        }
         let ws = self.default_blank_worksheet(&book, &name);
         self.snapshot.project.sheets.push(gm_bridge::SheetRef {
+            book: book.clone(),
             name: name.clone(),
             rows: 50,
             cols: 2,
         });
-        self.snapshot.worksheet.sheet_names.push(name.clone());
+        if !self.snapshot.worksheet.sheet_names.contains(&name) {
+            self.snapshot.worksheet.sheet_names.push(name.clone());
+        }
         self.sheet_cache.insert(name.clone(), ws);
         let idx = self.snapshot.project.sheets.len() - 1;
         self.switch_sheet(idx, cx);
@@ -2541,38 +3166,59 @@ line_width: 2.0,
 
     pub(crate) fn add_workbook(&mut self, cx: &mut Context<Self>) {
         self.push_undo();
-        let existing_books = self
-            .snapshot
-            .explorer
-            .tree
-            .iter()
-            .filter(|r| r.kind == "workbook")
-            .count();
-        let mut n = existing_books + 1;
-        let mut book_name = format!("Book{n}");
-        while self
-            .snapshot
-            .explorer
-            .tree
-            .iter()
-            .any(|r| r.kind == "workbook" && r.label == book_name)
-        {
-            n += 1;
-            book_name = format!("Book{n}");
+        let mut book_name = String::new();
+        let mut sheet_name = String::new();
+        if self.bridge.is_some() {
+            match self.rpc("workbook.add", json!({})) {
+                Ok(result) => {
+                    book_name = result.get("workbook").and_then(Value::as_str).unwrap_or("").to_string();
+                    sheet_name = result.get("sheet").and_then(Value::as_str).unwrap_or("").to_string();
+                }
+                Err(err) => {
+                    self.notify_error(format!("Add workbook failed: {err}"), cx);
+                    return;
+                }
+            }
         }
-        let mut sheet_idx = self.snapshot.project.sheets.len() + 1;
-        let mut sheet_name = format!("Sheet{sheet_idx}");
-        while self.snapshot.project.sheets.iter().any(|s| s.name == sheet_name) {
-            sheet_idx += 1;
+        if book_name.is_empty() {
+            let existing_books = self
+                .snapshot
+                .explorer
+                .tree
+                .iter()
+                .filter(|r| r.kind == "workbook")
+                .count();
+            let mut n = existing_books + 1;
+            book_name = format!("Book{n}");
+            while self
+                .snapshot
+                .explorer
+                .tree
+                .iter()
+                .any(|r| r.kind == "workbook" && r.label == book_name)
+            {
+                n += 1;
+                book_name = format!("Book{n}");
+            }
+        }
+        if sheet_name.is_empty() {
+            let mut sheet_idx = self.snapshot.project.sheets.len() + 1;
             sheet_name = format!("Sheet{sheet_idx}");
+            while self.snapshot.project.sheets.iter().any(|s| s.name == sheet_name) {
+                sheet_idx += 1;
+                sheet_name = format!("Sheet{sheet_idx}");
+            }
         }
         let ws = self.default_blank_worksheet(&book_name, &sheet_name);
         self.snapshot.project.sheets.push(gm_bridge::SheetRef {
+            book: book_name.clone(),
             name: sheet_name.clone(),
             rows: 50,
             cols: 2,
         });
-        self.snapshot.worksheet.sheet_names.push(sheet_name.clone());
+        if !self.snapshot.worksheet.sheet_names.contains(&sheet_name) {
+            self.snapshot.worksheet.sheet_names.push(sheet_name.clone());
+        }
         self.sheet_cache.insert(sheet_name.clone(), ws);
         self.snapshot.explorer.tree.push(gm_bridge::TreeRow {
             label: book_name.clone(),
@@ -2607,8 +3253,18 @@ line_width: 2.0,
             self.notify_error("Cannot delete the only worksheet", cx);
             return;
         }
-        self.push_undo();
         let name = self.snapshot.worksheet.sheet.clone();
+        let book = self.snapshot.worksheet.book.clone();
+        if self.bridge.is_some() {
+            if let Err(err) = self.rpc(
+                "worksheet.remove",
+                json!({"sheet": format!("{book}/{name}")}),
+            ) {
+                self.notify_error(format!("Delete sheet failed: {err}"), cx);
+                return;
+            }
+        }
+        self.push_undo();
         let idx = self
             .snapshot
             .project
@@ -2627,6 +3283,7 @@ line_width: 2.0,
             .get(&self.snapshot.project.sheets[next_idx].name)
             .cloned()
             .unwrap_or_else(|| self.synthesize_sheet(&self.snapshot.project.sheets[next_idx].name));
+        self.refresh_selected_column_props();
         self.mark_dirty();
         self.status_message = Some(format!("Deleted worksheet {name}"));
         cx.notify();
@@ -2638,18 +3295,48 @@ line_width: 2.0,
             self.notify_error("Name cannot be empty", cx);
             return;
         }
-        self.push_undo();
         let old = self.explorer_selected_name.clone();
-        match self.explorer_selected_kind.as_str() {
+        let kind = self.explorer_selected_kind.clone();
+        if self.bridge.is_some() {
+            let result = match kind.as_str() {
+                "sheet" => {
+                    let old_sheet = self.snapshot.worksheet.sheet.clone();
+                    let target = if old.is_empty() { old_sheet.clone() } else { old.clone() };
+                    self.rpc(
+                        "worksheet.rename",
+                        json!({
+                            "sheet": format!("{}/{}", self.snapshot.worksheet.book, target),
+                            "new_name": new_name,
+                        }),
+                    )
+                }
+                "workbook" => self.rpc(
+                    "workbook.rename",
+                    json!({"workbook": old, "new_name": new_name}),
+                ),
+                "graph" => self.rpc(
+                    "graph.rename",
+                    json!({"graph": old, "new_name": new_name}),
+                ),
+                _ => Ok(json!({})),
+            };
+            if let Err(err) = result {
+                self.notify_error(format!("Rename failed: {err}"), cx);
+                return;
+            }
+        }
+        self.push_undo();
+        match kind.as_str() {
             "sheet" => {
                 let old_sheet = self.snapshot.worksheet.sheet.clone();
+                let target = if old.is_empty() { old_sheet.clone() } else { old.clone() };
                 for s in self.snapshot.project.sheets.iter_mut() {
-                    if s.name == old || s.name == old_sheet {
+                    if s.name == target || s.name == old_sheet {
                         s.name = new_name.to_string();
                     }
                 }
                 for n in self.snapshot.worksheet.sheet_names.iter_mut() {
-                    if *n == old || *n == old_sheet {
+                    if *n == target || *n == old_sheet {
                         *n = new_name.to_string();
                     }
                 }
@@ -2660,11 +3347,24 @@ line_width: 2.0,
                 self.snapshot.explorer.object.title = new_name.to_string();
                 self.explorer_selected_name = new_name.to_string();
                 for row in self.snapshot.explorer.tree.iter_mut() {
-                    if row.kind == "sheet" && row.label == old {
+                    if row.kind == "sheet" && row.label == target {
                         row.label = new_name.to_string();
                     }
                 }
                 self.snapshot.explorer.selected_footer = format!("Object selected · {new_name}");
+            }
+            "workbook" => {
+                let old_book = self.snapshot.worksheet.book.clone();
+                for row in self.snapshot.explorer.tree.iter_mut() {
+                    if row.kind == "workbook" && row.label == old {
+                        row.label = new_name.to_string();
+                    }
+                }
+                if self.snapshot.worksheet.book == old || self.snapshot.worksheet.book == old_book {
+                    self.snapshot.worksheet.book = new_name.to_string();
+                }
+                self.explorer_selected_name = new_name.to_string();
+                self.snapshot.explorer.object.title = new_name.to_string();
             }
             "graph" => {
                 if let Some(fig) = self.figures.get_mut(self.active_tab) {
@@ -2683,6 +3383,10 @@ line_width: 2.0,
                         row.label = new_name.to_string();
                     }
                 }
+                self.bridge_best_effort(
+                    "graph.apply",
+                    json!({ "fields": { "title": new_name } }),
+                );
             }
             "script" => {
                 for card in self.snapshot.console.scripts.iter_mut() {
@@ -2703,7 +3407,6 @@ line_width: 2.0,
                 self.explorer_selected_name = new_name.to_string();
             }
         }
-        self.bridge_best_effort("graph.apply", json!({ "fields": { "title": new_name } }));
         self.mark_dirty();
         self.status_message = Some(format!("Renamed {old} → {new_name}"));
         cx.notify();
@@ -2713,9 +3416,24 @@ line_width: 2.0,
         self.push_undo();
         match self.explorer_selected_kind.as_str() {
             "graph" => {
+                let old_name = self.active_figure().name.clone();
+                let mut new_name = format!("{} copy", old_name);
+                if self.bridge.is_some() {
+                    match self.rpc("graph.duplicate", json!({"graph": old_name})) {
+                        Ok(result) => {
+                            if let Some(name) = result.get("graph").and_then(Value::as_str) {
+                                new_name = name.to_string();
+                            }
+                        }
+                        Err(err) => {
+                            self.notify_error(format!("Duplicate graph failed: {err}"), cx);
+                            return;
+                        }
+                    }
+                }
                 let mut copy = self.active_figure().clone();
-                copy.name = format!("{} copy", copy.name);
-                copy.title = format!("{} copy", copy.title);
+                copy.name = new_name.clone();
+                copy.title = new_name;
                 copy.id = format!("graph-{}", self.figures.len() + 1);
                 self.figures.push(copy);
                 self.active_tab = self.figures.len() - 1;
@@ -2732,19 +3450,46 @@ line_width: 2.0,
                 }
             }
             _ => {
-                let copy_sheet = format!("{} copy", self.snapshot.worksheet.sheet);
+                let old_sheet = self.snapshot.worksheet.sheet.clone();
+                let book = self.snapshot.worksheet.book.clone();
+                let mut copy_sheet = format!("{} copy", old_sheet);
+                if self.bridge.is_some() {
+                    match self.rpc(
+                        "worksheet.duplicate",
+                        json!({"sheet": format!("{book}/{old_sheet}")}),
+                    ) {
+                        Ok(result) => {
+                            if let Some(name) = result.get("name").and_then(Value::as_str) {
+                                copy_sheet = name.to_string();
+                            }
+                        }
+                        Err(err) => {
+                            self.notify_error(format!("Duplicate sheet failed: {err}"), cx);
+                            return;
+                        }
+                    }
+                }
                 let ws = self.snapshot.worksheet.clone();
+                let book_for_copy = if book.trim().is_empty() {
+                    ws.book.clone()
+                } else {
+                    book.clone()
+                };
                 let ws_clone = {
                     let mut w = ws.clone();
+                    w.book = book_for_copy.clone();
                     w.sheet = copy_sheet.clone();
                     w
                 };
                 self.snapshot.project.sheets.push(gm_bridge::SheetRef {
+                    book: book_for_copy,
                     name: copy_sheet.clone(),
                     rows: ws_clone.total_rows,
                     cols: ws_clone.columns.len() as u32,
                 });
-                self.snapshot.worksheet.sheet_names.push(copy_sheet.clone());
+                if !self.snapshot.worksheet.sheet_names.contains(&copy_sheet) {
+                    self.snapshot.worksheet.sheet_names.push(copy_sheet.clone());
+                }
                 self.sheet_cache.insert(copy_sheet.clone(), ws_clone);
                 let idx = self.snapshot.project.sheets.len() - 1;
                 self.switch_sheet(idx, cx);
@@ -2759,6 +3504,8 @@ line_width: 2.0,
         self.push_undo();
         if self.explorer_selected_kind == "graph" && self.figures.len() > 1 {
             let idx = self.active_tab.min(self.figures.len() - 1);
+            let name = self.figures[idx].name.clone();
+            self.bridge_best_effort("graph.remove", json!({"index": idx, "name": name}));
             self.figures.remove(idx);
             self.active_tab = idx.min(self.figures.len() - 1);
             self.sync_figures();
@@ -2775,6 +3522,21 @@ line_width: 2.0,
                 self.selected_script = None;
             }
             self.status_message = Some(format!("Deleted script {old}"));
+            cx.notify();
+        } else if self.explorer_selected_kind == "workbook" {
+            let name = self.explorer_selected_name.clone();
+            if self.bridge.is_some() {
+                if let Err(err) = self.rpc("workbook.remove", json!({"workbook": name})) {
+                    self.notify_error(format!("Delete workbook failed: {err}"), cx);
+                    return;
+                }
+                if let Ok(snap) = self.rpc("snapshot.full", json!({})) {
+                    if let Ok(snapshot) = Self::snapshot_from_value(snap) {
+                        self.apply_live_snapshot(snapshot, Vec::new(), cx);
+                    }
+                }
+            }
+            self.status_message = Some(format!("Deleted workbook {name}"));
             cx.notify();
         } else {
             self.delete_active_sheet(cx);
@@ -2810,9 +3572,9 @@ line_width: 2.0,
         let mut fig = Figure::default();
         fig.id = format!("graph-{}", idx + 1);
         fig.name = graph_name.to_string();
-        fig.title = graph_name.to_string();
-        fig.subtitle = "New graph".into();
-        fig.graph_type = "Simple panel".into();
+        fig.title = String::new();
+        fig.subtitle = String::new();
+        fig.graph_type = "simple".into();
         fig.journal = "Nature · 1 column".into();
         fig.paper_label = "Light · 180 × 120 mm".into();
         fig.width_mm = 180.0;
@@ -2824,8 +3586,8 @@ line_width: 2.0,
         fig.y_scale = "Linear".into();
         fig.x_range = [0.0, 10.0];
         fig.y_range = [-1.0, 1.0];
-        fig.show_title = true;
-        fig.show_subtitle = true;
+        fig.show_title = false;
+        fig.show_subtitle = false;
         fig.show_legend = true;
         fig.legend_border = true;
         fig.legend_x = 486.0;
@@ -2833,7 +3595,12 @@ line_width: 2.0,
         fig.legend_bg_opacity = self.prefs.legend_bg_opacity;
         fig.show_minor_ticks = true;
         fig.show_y_axis = true;
+        fig.tick_direction = "out".into();
+        fig.axis_style = "l".into();
+        fig.axis_color = String::new();
+        fig.axis_width = 1.4;
         fig.layer_name = "Layer 1".into();
+        fig.layer_count = 1;
         fig.annotation = gm_bridge::Annotation {
             text: String::new(),
             x: 5.0,
@@ -2933,7 +3700,7 @@ line_width: 2.0,
             "graph.create",
             json!({
                 "name": graph_name,
-                "title": graph_name,
+                "title": "",
                 "graph_type": "simple",
                 "x_label": created.x_label,
                 "y_label": created.y_label,
@@ -2963,7 +3730,20 @@ line_width: 2.0,
             let sheet = format!("{}/{}", self.snapshot.worksheet.book, self.snapshot.worksheet.sheet);
             self.bridge_best_effort(
                 "graph.add_plot",
-                json!({"sheet": sheet, "x": x_name, "y": y_name, "legend": y_name}),
+                json!({
+                    "sheet": sheet,
+                    "x": x_name,
+                    "y": y_name,
+                    "legend": y_name,
+                    "x_label": x_name,
+                    "y_label": y_name,
+                    "style": "line+symbol",
+                    "color": "0C8C93",
+                    "symbol": "o",
+                    "line_width": 2.0,
+                    "symbol_size": 7.0,
+                    "line_style": "solid",
+                }),
             );
         }
         self.switch_graph(idx, cx);
@@ -3190,6 +3970,16 @@ line_width: 2.0,
         self.apply_edit_preview();
     }
 
+    fn update_fill_preview(&mut self) {
+        let props = &self.snapshot.worksheet.column_props;
+        let rows = self.snapshot.worksheet.rows.len().max(1);
+        let preview = format!(
+            "Linear ramp · {} values · preview {} → {} step {}",
+            rows, props.fill_start, props.fill_stop, props.fill_step
+        );
+        self.snapshot.worksheet.column_props.fill_preview = preview;
+    }
+
     fn apply_edit_preview(&mut self) {
         let Some(edit) = self.editing.clone() else {
             return;
@@ -3305,9 +4095,18 @@ line_width: 2.0,
             EditTarget::ColumnComment => {
                 self.snapshot.worksheet.column_props.comment = text;
             }
-            EditTarget::FillStart => self.snapshot.worksheet.column_props.fill_start = text,
-            EditTarget::FillStop => self.snapshot.worksheet.column_props.fill_stop = text,
-            EditTarget::FillStep => self.snapshot.worksheet.column_props.fill_step = text,
+            EditTarget::FillStart => {
+                self.snapshot.worksheet.column_props.fill_start = text;
+                self.update_fill_preview();
+            }
+            EditTarget::FillStop => {
+                self.snapshot.worksheet.column_props.fill_stop = text;
+                self.update_fill_preview();
+            }
+            EditTarget::FillStep => {
+                self.snapshot.worksheet.column_props.fill_step = text;
+                self.update_fill_preview();
+            }
             EditTarget::AnalysisParam(i) => {
                 if let Some(item) = self.snapshot.analysis.form.get_mut(i) {
                     item.value = text;
@@ -3387,11 +4186,12 @@ line_width: 2.0,
                 );
                 self.snapshot.worksheet.formula_value = edit.text.clone();
                 self.snapshot.worksheet.formula_text = edit.text.clone();
+                self.worksheet_recompute_counts();
                 self.refresh_sheet_cache();
             }
             EditTarget::WorksheetFormula => {
                 let text = edit.text.clone();
-                self.worksheet_apply_formula(&text, cx);
+                self.worksheet_apply_cell_formula(&text, cx);
                 return;
             }
             EditTarget::ColumnName
@@ -3410,14 +4210,45 @@ line_width: 2.0,
             EditTarget::RefLineValue(i) | EditTarget::RefLineLabel(i) => {
                 if let Some(line) = self.active_figure().reflines.get(*i).cloned() {
                     self.bridge_best_effort(
-                        "graph.remove_refline",
-                        json!({"index": i}),
-                    );
-                    self.bridge_best_effort(
-                        "graph.add_refline",
-                        json!({"axis": line.axis, "value": line.value, "label": line.label}),
+                        "graph.update_refline",
+                        json!({
+                            "index": i,
+                            "axis": line.axis,
+                            "value": line.value,
+                            "label": line.label,
+                        }),
                     );
                 }
+            }
+            EditTarget::ExportWidth
+            | EditTarget::ExportHeight
+            | EditTarget::ExportResolution
+            | EditTarget::ExportSaveTo => {
+                let label = match edit.target {
+                    EditTarget::ExportWidth => "Export width",
+                    EditTarget::ExportHeight => "Export height",
+                    EditTarget::ExportResolution => "Export resolution",
+                    _ => "Export path",
+                };
+                self.status_message = Some(format!("{label} → {}", edit.text));
+            }
+            EditTarget::AnnotationSize | EditTarget::AnnotationColor => {
+                self.sync_annotation_to_bridge();
+                self.status_message = Some(format!("Annotation updated → {}", edit.text));
+            }
+            EditTarget::FillStart | EditTarget::FillStop | EditTarget::FillStep => {
+                let props = &self.snapshot.worksheet.column_props;
+                self.status_message = Some(format!(
+                    "Fill {} · start {} · stop {} · step {}",
+                    match edit.target {
+                        EditTarget::FillStart => "start",
+                        EditTarget::FillStop => "stop",
+                        _ => "step",
+                    },
+                    props.fill_start,
+                    props.fill_stop,
+                    props.fill_step
+                ));
             }
             EditTarget::ConsoleInput => {
                 self.snapshot.console.input = edit.text.clone();
@@ -3453,6 +4284,12 @@ line_width: 2.0,
 
     pub(crate) fn update_console_suggestions(&mut self) {
         let input = self.snapshot.console.input.clone();
+        self.snapshot.console.cursor_line = input.lines().count().max(1) as u32;
+        self.snapshot.console.cursor_col = input
+            .rsplit('\n')
+            .next()
+            .map(|line| line.chars().count())
+            .unwrap_or(0) as u32;
         let prefix = input
             .split(|c: char| !c.is_alphanumeric() && c != '.' && c != '_')
             .next_back()

@@ -93,6 +93,8 @@ def find_peaks_result(
             "(local valleys), with the bound minimum subtracted as a baseline."
         )
     result.curves["Peaks"] = (x[indices], heights)
+    # Full trace so peak markers can always be overlaid on the signal.
+    result.curves["Signal"] = (x, y)
     return result
 
 

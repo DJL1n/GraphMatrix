@@ -274,63 +274,99 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
     }
     out.push_str("</g>");
 
-    // Spines.
+    // Spines: L-shape (light closing lines) or full box.
+    let axis_color = u32::from_str_radix(
+        fig.axis_color.trim_start_matches('#'),
+        16,
+    )
+    .unwrap_or(style.ink);
+    let axis_width = fig.axis_width.clamp(0.2, 20.0);
+    let spine = hex6(axis_color);
+    let pale = hex6(style.grid_color);
     if fig.show_y_axis {
         out.push_str(&format!(
-            r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}" stroke-width="1.4"/>"##,
+            r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{spine}" stroke-width="{axis_width:.2}"/>"##,
             plot.x,
             plot.y,
             plot.x,
             plot.bottom(),
-            hex6(style.ink)
         ));
     }
     out.push_str(&format!(
-        r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}" stroke-width="1.4"/>"##,
+        r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{spine}" stroke-width="{axis_width:.2}"/>"##,
         plot.x,
         plot.bottom(),
         plot.right(),
         plot.bottom(),
-        hex6(style.ink)
     ));
-    out.push_str(&format!(
-        r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}" stroke-width="1.0"/>"##,
-        plot.x,
-        plot.y,
-        plot.right(),
-        plot.y,
-        hex6(style.grid_color)
-    ));
-    out.push_str(&format!(
-        r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{}" stroke-width="1.0"/>"##,
-        plot.right(),
-        plot.y,
-        plot.right(),
-        plot.bottom(),
-        hex6(style.grid_color)
-    ));
+    if fig.axis_style.eq_ignore_ascii_case("box") {
+        out.push_str(&format!(
+            r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{spine}" stroke-width="{axis_width:.2}"/>"##,
+            plot.x,
+            plot.y,
+            plot.right(),
+            plot.y,
+        ));
+        out.push_str(&format!(
+            r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{spine}" stroke-width="{axis_width:.2}"/>"##,
+            plot.right(),
+            plot.y,
+            plot.right(),
+            plot.bottom(),
+        ));
+    } else {
+        out.push_str(&format!(
+            r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{pale}" stroke-width="1.0"/>"##,
+            plot.x,
+            plot.y,
+            plot.right(),
+            plot.y,
+        ));
+        out.push_str(&format!(
+            r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{pale}" stroke-width="1.0"/>"##,
+            plot.right(),
+            plot.y,
+            plot.right(),
+            plot.bottom(),
+        ));
+    }
 
     // Ticks.
-    let minor = hex6(style.ink);
+    let minor = hex6(axis_color);
+    let tick_direction = fig.tick_direction.to_ascii_lowercase();
+    let x_span = |len: f32| -> (f32, f32) {
+        match tick_direction.as_str() {
+            "in" => (plot.bottom() - len, plot.bottom()),
+            "inout" => (plot.bottom() - len * 0.5, plot.bottom() + len * 0.5),
+            _ => (plot.bottom(), plot.bottom() + len),
+        }
+    };
+    let y_span = |len: f32| -> (f32, f32) {
+        match tick_direction.as_str() {
+            "in" => (plot.x, plot.x + len),
+            "inout" => (plot.x - len * 0.5, plot.x + len * 0.5),
+            _ => (plot.x - len, plot.x),
+        }
+    };
     if fig.show_minor_ticks {
         for pair in layout.x_ticks.windows(2) {
             let (a, b) = (pair[0].0, pair[1].0);
             for k in 1..5 {
                 let x = layout.map_x(a + (b - a) * k as f64 / 5.0);
+                let (y0, y1) = x_span(2.5);
                 out.push_str(&format!(
                     r##"<line x1="{x:.2}" y1="{:.2}" x2="{x:.2}" y2="{:.2}" stroke="{minor}" stroke-opacity="0.55" stroke-width="0.8"/>"##,
-                    plot.bottom(),
-                    plot.bottom() + 2.5
+                    y0, y1
                 ));
             }
         }
     }
     for (value, _) in &layout.x_ticks {
         let x = layout.map_x(*value);
+        let (y0, y1) = x_span(4.5);
         out.push_str(&format!(
             r##"<line x1="{x:.2}" y1="{:.2}" x2="{x:.2}" y2="{:.2}" stroke="{minor}" stroke-opacity="0.55" stroke-width="1.1"/>"##,
-            plot.bottom(),
-            plot.bottom() + 4.5
+            y0, y1
         ));
     }
     if fig.show_y_axis {
@@ -339,20 +375,20 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
                 let (a, b) = (pair[0].0, pair[1].0);
                 for k in 1..5 {
                     let y = layout.map_y(a + (b - a) * k as f64 / 5.0);
+                    let (x0, x1) = y_span(2.5);
                     out.push_str(&format!(
                         r##"<line x1="{:.2}" y1="{y:.2}" x2="{:.2}" y2="{y:.2}" stroke="{minor}" stroke-opacity="0.55" stroke-width="0.8"/>"##,
-                        plot.x - 2.5,
-                        plot.x
+                        x0, x1
                     ));
                 }
             }
         }
         for (value, _) in &layout.y_ticks {
             let y = layout.map_y(*value);
+            let (x0, x1) = y_span(4.5);
             out.push_str(&format!(
                 r##"<line x1="{:.2}" y1="{y:.2}" x2="{:.2}" y2="{y:.2}" stroke="{minor}" stroke-opacity="0.55" stroke-width="1.1"/>"##,
-                plot.x - 4.5,
-                plot.x
+                x0, x1
             ));
         }
     }
