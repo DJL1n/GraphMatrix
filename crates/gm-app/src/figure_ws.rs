@@ -100,6 +100,7 @@ line_width: 2.0,
             line_style: "solid".into(),
             hidden: false,
             fill: false,
+            panel: 0,
         };
     fig.plots = vec![
         make(

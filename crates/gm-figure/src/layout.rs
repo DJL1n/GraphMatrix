@@ -162,6 +162,60 @@ pub fn paper_size(fig: &Figure) -> (f32, f32) {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct PanelLayout {
+    pub plot: Rect,
+    pub x_label: Rect,
+    pub y_label: Rect,
+    pub x_range: [f64; 2],
+    pub y_range: [f64; 2],
+    pub x_log: bool,
+    pub y_log: bool,
+    pub x_ticks: Vec<(f64, String)>,
+    pub y_ticks: Vec<(f64, String)>,
+    pub show_x_axis: bool,
+    pub show_y_axis: bool,
+}
+
+impl PanelLayout {
+    pub fn scaled(&self, z: f32) -> Self {
+        let r = |rect: Rect| Rect::new(rect.x * z, rect.y * z, rect.w * z, rect.h * z);
+        let mut out = self.clone();
+        out.plot = r(self.plot);
+        out.x_label = r(self.x_label);
+        out.y_label = r(self.y_label);
+        out
+    }
+
+    pub fn map(&self, x: f64, y: f64) -> (f32, f32) {
+        let tx = axis_t(x, self.x_range[0], self.x_range[1], self.x_log);
+        let ty = axis_t(y, self.y_range[0], self.y_range[1], self.y_log);
+        (
+            self.plot.x + tx as f32 * self.plot.w,
+            self.plot.bottom() - ty as f32 * self.plot.h,
+        )
+    }
+
+    pub fn map_x(&self, x: f64) -> f32 {
+        let tx = axis_t(x, self.x_range[0], self.x_range[1], self.x_log);
+        self.plot.x + tx as f32 * self.plot.w
+    }
+
+    pub fn map_y(&self, y: f64) -> f32 {
+        let ty = axis_t(y, self.y_range[0], self.y_range[1], self.y_log);
+        self.plot.bottom() - ty as f32 * self.plot.h
+    }
+}
+
+pub fn uses_panels(fig: &Figure) -> bool {
+    let rows = fig.layout_rows.max(1);
+    let cols = fig.layout_cols.max(1);
+    let kind = fig.graph_type.trim().to_ascii_lowercase();
+    fig.panels.len() > 1
+        && rows * cols > 1
+        && matches!(kind.as_str(), "stack" | "x-twin" | "grid")
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct FigureLayout {
     pub paper: Rect,
     pub plot: Rect,
@@ -181,6 +235,7 @@ pub struct FigureLayout {
     pub y_log: bool,
     pub x_ticks: Vec<(f64, String)>,
     pub y_ticks: Vec<(f64, String)>,
+    pub panels: Vec<PanelLayout>,
 }
 
 pub fn annotation_box_size(fig: &Figure) -> (f32, f32) {
@@ -225,18 +280,13 @@ impl FigureLayout {
         };
         let plot_bottom = (PLOT_Y + PLOT_H) * sy;
         let plot_top = plot_y * sy;
-        let plot = Rect::new(
+        let area = Rect::new(
             PLOT_X * sx,
             plot_top,
             PLOT_W * sx,
             (plot_bottom - plot_top).max(40.0 * sy),
         );
-        let (aw, ah) = annotation_box_size(fig);
-        let (ax, ay) = map_data(fig, &plot, fig.annotation.x, fig.annotation.y);
-        let annotation = Rect::new(ax - aw * 0.5, ay - ah * 0.5, aw, ah);
-        let (hx, hy) = map_data(fig, &plot, fig.hover.x, fig.hover.y);
-        let x_log = fig.x_scale.eq_ignore_ascii_case("log");
-        let y_log = fig.y_scale.eq_ignore_ascii_case("log");
+        let style = figure_style(fig);
         let x_target = if fig.x_tick_count > 0 {
             fig.x_tick_count.clamp(2, 12) as usize
         } else {
@@ -247,17 +297,135 @@ impl FigureLayout {
         } else {
             4
         };
-        let x_ticks = if x_log {
-            log_ticks(fig.x_range[0], fig.x_range[1], x_target)
+        let multi = uses_panels(fig);
+        let panel_count = if multi { fig.panels.len() } else { 1 };
+        let (rows, cols) = if multi {
+            let kind = fig.graph_type.trim().to_ascii_lowercase();
+            match kind.as_str() {
+                "stack" => (panel_count, 1),
+                "x-twin" => (1, panel_count),
+                _ => {
+                    let r = fig.layout_rows.max(1) as usize;
+                    let c = fig.layout_cols.max(1) as usize;
+                    (r.max(1), c.max(1))
+                }
+            }
         } else {
-            nice_ticks(fig.x_range[0], fig.x_range[1], x_target)
+            (1, 1)
         };
-        let y_ticks = if y_log {
-            log_ticks(fig.y_range[0], fig.y_range[1], y_target)
+        let gap_x = 12.0 * sx;
+        let gap_y = 12.0 * sy;
+        let cell_w = if cols > 1 {
+            ((area.w - gap_x * (cols as f32 - 1.0)) / cols as f32).max(40.0)
         } else {
-            nice_ticks(fig.y_range[0], fig.y_range[1], y_target)
+            area.w
         };
-        let legend_style = figure_style(fig);
+        let cell_h = if rows > 1 {
+            ((area.h - gap_y * (rows as f32 - 1.0)) / rows as f32).max(28.0)
+        } else {
+            area.h
+        };
+        let mut panels: Vec<PanelLayout> = Vec::with_capacity(panel_count);
+        for index in 0..panel_count {
+            let meta = fig.panels.get(index);
+            let (x_range, y_range, x_scale, y_scale, show_x_axis, show_y_axis) = if multi {
+                match meta {
+                    Some(panel) => (
+                        panel.x_range,
+                        panel.y_range,
+                        panel.x_scale.as_str(),
+                        panel.y_scale.as_str(),
+                        panel.show_x_axis,
+                        panel.show_y_axis,
+                    ),
+                    None => (
+                        fig.x_range,
+                        fig.y_range,
+                        fig.x_scale.as_str(),
+                        fig.y_scale.as_str(),
+                        fig.show_x_axis,
+                        fig.show_y_axis,
+                    ),
+                }
+            } else {
+                (
+                    fig.x_range,
+                    fig.y_range,
+                    fig.x_scale.as_str(),
+                    fig.y_scale.as_str(),
+                    fig.show_x_axis,
+                    fig.show_y_axis,
+                )
+            };
+            let (row, col) = if multi {
+                ((index / cols).min(rows - 1), index % cols)
+            } else {
+                (0, 0)
+            };
+            let plot = if multi {
+                Rect::new(
+                    area.x + col as f32 * (cell_w + gap_x),
+                    area.y + row as f32 * (cell_h + gap_y),
+                    cell_w,
+                    cell_h,
+                )
+            } else {
+                area
+            };
+            let x_log = x_scale.eq_ignore_ascii_case("log");
+            let y_log = y_scale.eq_ignore_ascii_case("log");
+            let x_ticks = if x_log {
+                log_ticks(x_range[0], x_range[1], x_target)
+            } else {
+                nice_ticks(x_range[0], x_range[1], x_target)
+            };
+            let y_ticks = if y_log {
+                log_ticks(y_range[0], y_range[1], y_target)
+            } else {
+                nice_ticks(y_range[0], y_range[1], y_target)
+            };
+            let x_label = if multi {
+                Rect::new(plot.x, plot.bottom() + 22.0 * sy, plot.w, 16.0 * sy)
+            } else {
+                Rect::new(plot.x, ph - 36.0 * sy, plot.w, 18.0 * sy)
+            };
+            let y_label = if multi {
+                let yh = (plot.h * 0.55).max(16.0);
+                Rect::new(8.0 * sx, plot.y + (plot.h - yh) * 0.5, 18.0 * sx, yh)
+            } else {
+                Rect::new(
+                    8.0 * sx,
+                    plot.y + 62.0 * sy,
+                    18.0 * sx,
+                    (plot.h - 124.0 * sy).max(20.0),
+                )
+            };
+            panels.push(PanelLayout {
+                plot,
+                x_label,
+                y_label,
+                x_range,
+                y_range,
+                x_log,
+                y_log,
+                x_ticks,
+                y_ticks,
+                show_x_axis,
+                show_y_axis,
+            });
+        }
+        let first = panels[0].clone();
+        let plot = first.plot;
+        let x_range = first.x_range;
+        let y_range = first.y_range;
+        let x_log = first.x_log;
+        let y_log = first.y_log;
+        let x_ticks = first.x_ticks.clone();
+        let y_ticks = first.y_ticks.clone();
+        let (aw, ah) = annotation_box_size(fig);
+        let (ax, ay) = map_data(fig, &plot, fig.annotation.x, fig.annotation.y);
+        let annotation = Rect::new(ax - aw * 0.5, ay - ah * 0.5, aw, ah);
+        let (hx, hy) = map_data(fig, &plot, fig.hover.x, fig.hover.y);
         let legend_entries = fig.legend.len().max(1) as f32;
         let max_chars = fig
             .legend
@@ -265,8 +433,8 @@ impl FigureLayout {
             .map(|e| crate::math::render_math(&e.name).chars().count() as f32)
             .fold(0.0_f32, f32::max)
             .max(6.0);
-        let legend_row_h = (legend_style.legend_pt * 1.8).max(13.0);
-        let legend_w = (max_chars * legend_style.legend_pt * 0.62 + 48.0).max(118.0);
+        let legend_row_h = (style.legend_pt * 1.8).max(13.0);
+        let legend_w = (max_chars * style.legend_pt * 0.62 + 48.0).max(118.0);
         let legend_h = (legend_entries * legend_row_h + 18.0).max(46.0);
         let legend_x = (fig.legend_x as f32).clamp(0.0, (PAPER_W - legend_w).max(0.0)) * sx;
         let legend_y = (fig.legend_y as f32).clamp(0.0, (PAPER_H - legend_h).max(0.0)) * sy;
@@ -291,19 +459,15 @@ impl FigureLayout {
                 152.0,
                 66.0,
             ),
-            x_label: Rect::new(plot.x, ph - 36.0 * sy, plot.w, 18.0 * sy),
-            y_label: Rect::new(
-                8.0 * sx,
-                plot.y + 62.0 * sy,
-                18.0 * sx,
-                (plot.h - 124.0 * sy).max(20.0),
-            ),
-            x_range: fig.x_range,
-            y_range: fig.y_range,
+            x_label: first.x_label,
+            y_label: first.y_label,
+            x_range,
+            y_range,
             x_log,
             y_log,
             x_ticks,
             y_ticks,
+            panels,
         }
     }
 
@@ -325,6 +489,7 @@ impl FigureLayout {
         out.hover_readout = r(self.hover_readout);
         out.x_label = r(self.x_label);
         out.y_label = r(self.y_label);
+        out.panels = self.panels.iter().map(|p| p.scaled(z)).collect();
         out
     }
 
@@ -587,6 +752,41 @@ mod tests {
         let (x10, y_1) = layout.map(10.0, -1.0);
         assert!((x10 - 614.0).abs() < 0.01);
         assert!((y_1 - 379.0).abs() <= 0.6);
+    }
+
+    #[test]
+    fn stack_panels_tile_vertically_with_shared_x() {
+        let mut snap = gm_bridge::demo_snapshot();
+        let mut fig = snap.figure.clone();
+        fig.graph_type = "stack".into();
+        fig.layout_rows = 2;
+        fig.layout_cols = 1;
+        let mut bottom = gm_bridge::FigurePanel::default();
+        bottom.name = "Layer 1".into();
+        bottom.x_range = fig.x_range;
+        bottom.y_range = [0.0, 1.0];
+        bottom.show_x_axis = false;
+        let mut top = bottom.clone();
+        top.name = "Layer 2".into();
+        top.y_range = [1.0, 2.0];
+        top.show_x_axis = true;
+        fig.panels = vec![bottom, top];
+        fig.show_x_axis = false;
+        snap.figure = fig;
+        let layout = FigureLayout::compute(&snap.figure);
+        assert_eq!(layout.panels.len(), 2);
+        let first = &layout.panels[0];
+        let second = &layout.panels[1];
+        assert!(!first.show_x_axis && second.show_x_axis);
+        assert!(first.plot.bottom() < second.plot.y);
+        assert_eq!(first.plot.x, second.plot.x);
+        assert_eq!(first.plot.w, second.plot.w);
+        assert_eq!(first.x_range, second.x_range);
+        let svg = crate::figure_svg(
+            &snap.figure,
+            &crate::SvgOptions::default(),
+        );
+        assert!(svg.contains("plot-clip-0") && svg.contains("plot-clip-1"));
     }
 
     #[test]

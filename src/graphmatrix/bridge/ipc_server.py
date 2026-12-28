@@ -160,15 +160,48 @@ def _screenshot_window(path: str) -> dict[str, Any]:
     if not target.get("active", False):
         address = str(target.get("address", ""))
         if address:
+            focused = False
             with contextlib.suppress(Exception):
-                subprocess.run(  # noqa: S603 - fixed Hyprland helper
+                res = subprocess.run(  # noqa: S603 - fixed Hyprland helper
                     [hyprctl_bin, "dispatch", "focuswindow", f"address:{address}"],
                     capture_output=True,
                     text=True,
                     timeout=3,
                     check=False,
                 )
-                time.sleep(0.15)
+                focused = res.returncode == 0 and not res.stderr.strip()
+            if not focused:
+                # Hyprland 0.57+ dispatches through its Lua API.
+                with contextlib.suppress(Exception):
+                    subprocess.run(  # noqa: S603 - fixed Hyprland helper
+                        [
+                            hyprctl_bin,
+                            "eval",
+                            f'hl.dispatch(hl.dsp.focus({{window = "address:{address}"}}))',
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=3,
+                        check=False,
+                    )
+                workspace = target.get("workspace", {})
+                workspace_id = (
+                    workspace.get("id") if isinstance(workspace, dict) else None
+                )
+                if workspace_id is not None:
+                    with contextlib.suppress(Exception):
+                        subprocess.run(  # noqa: S603 - fixed Hyprland helper
+                            [
+                                hyprctl_bin,
+                                "eval",
+                                f'hl.dispatch(hl.dsp.focus({{workspace = "{workspace_id}"}}))',
+                            ],
+                            capture_output=True,
+                            text=True,
+                            timeout=3,
+                            check=False,
+                        )
+            time.sleep(0.25)
     wx, wy = (int(v) for v in target.get("at", [0, 0]))
     ww, wh = (int(v) for v in target.get("size", [0, 0]))
     if ww <= 0 or wh <= 0:

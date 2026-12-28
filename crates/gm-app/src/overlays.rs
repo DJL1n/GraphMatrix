@@ -14,7 +14,7 @@ use gm_ui::{
 };
 
 use crate::chrome::{on, on_ui};
-use crate::{Act, COLOR_PRESETS, ColorTarget, ConfirmAction, FormAction, GraphMatrixApp, MenuId, Modal};
+use crate::{Act, COLOR_PRESETS, ColorTarget, ConfirmAction, EditTarget, FormAction, GraphMatrixApp, MenuId, Modal};
 
 fn menu_base(th: Theme, left: f32, top: f32, width: f32) -> Div {
     div()
@@ -2243,6 +2243,7 @@ impl GraphMatrixApp {
             crate::QuickTarget::XLabel => "QUICK SETTINGS · X AXIS LABEL".to_string(),
             crate::QuickTarget::YLabel => "QUICK SETTINGS · Y AXIS LABEL".to_string(),
             crate::QuickTarget::PlotArea => "QUICK SETTINGS · PLOT AREA".to_string(),
+            crate::QuickTarget::Axes => "QUICK SETTINGS · AXES".to_string(),
             crate::QuickTarget::PlotSeries(index) => {
                 let name = fig
                     .plots
@@ -2444,6 +2445,219 @@ impl GraphMatrixApp {
                         "Click a plotted line or point to edit that series.",
                         th,
                     ));
+            }
+            crate::QuickTarget::Axes => {
+                let style_value = if fig.axis_style.eq_ignore_ascii_case("two-line") {
+                    "two-line"
+                } else if fig.axis_style.eq_ignore_ascii_case("box") {
+                    "box"
+                } else {
+                    "l"
+                };
+                let style_label = match style_value {
+                    "two-line" => "Two-line axes",
+                    "box" => "Rectangle axes",
+                    _ => "Default",
+                };
+                let tick_value = match fig.tick_direction.to_ascii_lowercase().as_str() {
+                    "in" => "in",
+                    "inout" | "middle" => "inout",
+                    _ => "out",
+                };
+                let tick_label = match tick_value {
+                    "in" => "In",
+                    "inout" => "Middle",
+                    _ => "Out",
+                };
+                let axis_hex = if fig.axis_color.trim().is_empty() {
+                    "18222F".to_string()
+                } else {
+                    fig.axis_color.trim_start_matches('#').to_uppercase()
+                };
+                let axis_rgb = rgb(parse_hex_color(&axis_hex, 0x18222F));
+                let color_control = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(div().size(px(12.0)).rounded(px(3.0)).bg(axis_rgb))
+                    .child(qs_button(
+                        cx,
+                        "quick-axis-color",
+                        format!("#{axis_hex}"),
+                        "quick.axis_color",
+                        false,
+                        th,
+                    ));
+                let editing_width = self
+                    .editing
+                    .as_ref()
+                    .is_some_and(|e| matches!(e.target, EditTarget::AxisWidth));
+                let width_text = self
+                    .editing
+                    .as_ref()
+                    .filter(|e| matches!(e.target, EditTarget::AxisWidth))
+                    .map(|e| e.text.clone())
+                    .unwrap_or_else(|| format!("{:.1}", fig.axis_width));
+                let width_control = div()
+                    .id("quick-axis-width")
+                    .cursor_pointer()
+                    .on_click(on_ui(cx, "quick.axis_width"))
+                    .w(px(76.0))
+                    .h(px(22.0))
+                    .rounded(px(5.0))
+                    .border_1()
+                    .border_color(if editing_width {
+                        th.accent_border()
+                    } else {
+                        th.border_subtle()
+                    })
+                    .bg(th.bg_input())
+                    .px(px(7.0))
+                    .flex()
+                    .items_center()
+                    .child(if editing_width {
+                        gm_ui::active_input(&self.text_input, th, true, 10.5).into_any_element()
+                    } else {
+                        div()
+                            .font_family(FONT_MONO)
+                            .text_size(px(10.5))
+                            .text_color(th.text_primary())
+                            .child(width_text)
+                            .into_any_element()
+                    });
+                panel = panel.child(qs_row(
+                    "Border style",
+                    qs_button(
+                        cx,
+                        "quick-axis-style",
+                        style_label,
+                        "quick.axis_style_menu",
+                        qs.axis_style_menu_open,
+                        th,
+                    ),
+                    th,
+                ));
+                if qs.axis_style_menu_open {
+                    let mut menu = div()
+                        .flex()
+                        .flex_col()
+                        .mx(px(10.0))
+                        .mb(px(4.0))
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(th.border_subtle())
+                        .bg(th.bg_input())
+                        .py(px(2.0));
+                    for (value, label) in [
+                        ("l", "Default"),
+                        ("two-line", "Two-line axes"),
+                        ("box", "Rectangle axes"),
+                    ] {
+                        let active = style_value == value;
+                        menu = menu.child(
+                            div()
+                                .id(SharedString::from(format!("quick-axis-style-{value}")))
+                                .h(px(26.0))
+                                .w_full()
+                                .px(px(6.0))
+                                .rounded(px(4.0))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .cursor_pointer()
+                                .when(active, |d| d.bg(th.accent_soft()))
+                                .on_click(on_ui(cx, format!("quick.axis_style:{value}")))
+                                .child(
+                                    div()
+                                        .font_family(FONT_SANS)
+                                        .text_size(px(10.5))
+                                        .text_color(if active {
+                                            th.accent_text()
+                                        } else {
+                                            th.text_primary()
+                                        })
+                                        .child(label),
+                                )
+                                .child(if active {
+                                    icon("check", 12.0, th.accent_text()).into_any_element()
+                                } else {
+                                    div().size(px(12.0)).into_any_element()
+                                }),
+                        );
+                    }
+                    panel = panel.child(menu);
+                }
+                panel = panel
+                    .child(qs_row(
+                        "Tick direction",
+                        qs_button(
+                            cx,
+                            "quick-tick-direction",
+                            tick_label,
+                            "quick.tick_menu",
+                            qs.tick_menu_open,
+                            th,
+                        ),
+                        th,
+                    ));
+                if qs.tick_menu_open {
+                    let mut menu = div()
+                        .flex()
+                        .flex_col()
+                        .mx(px(10.0))
+                        .mb(px(4.0))
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(th.border_subtle())
+                        .bg(th.bg_input())
+                        .py(px(2.0));
+                    for (value, label) in [
+                        ("out", "Out"),
+                        ("in", "In"),
+                        ("inout", "Middle"),
+                    ] {
+                        let active = tick_value == value;
+                        menu = menu.child(
+                            div()
+                                .id(SharedString::from(format!("quick-tick-{value}")))
+                                .h(px(26.0))
+                                .w_full()
+                                .px(px(6.0))
+                                .rounded(px(4.0))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.0))
+                                .cursor_pointer()
+                                .when(active, |d| d.bg(th.accent_soft()))
+                                .on_click(on_ui(cx, format!("quick.tick_direction:{value}")))
+                                .child(
+                                    div()
+                                        .font_family(FONT_SANS)
+                                        .text_size(px(10.5))
+                                        .text_color(if active {
+                                            th.accent_text()
+                                        } else {
+                                            th.text_primary()
+                                        })
+                                        .child(label),
+                                )
+                                .child(if active {
+                                    icon("check", 12.0, th.accent_text()).into_any_element()
+                                } else {
+                                    div().size(px(12.0)).into_any_element()
+                                }),
+                        );
+                    }
+                    panel = panel.child(menu);
+                }
+                panel = panel
+                    .child(qs_row("Axis color", color_control, th))
+                    .child(qs_row("Thickness", width_control, th));
             }
             crate::QuickTarget::PlotSeries(index) => {
                 if let Some(plot) = fig.plots.get(*index) {

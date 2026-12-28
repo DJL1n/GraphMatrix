@@ -171,6 +171,12 @@ pub struct Figure {
     #[serde(default)]
     pub graph_type: String,
     #[serde(default)]
+    pub layout_rows: u32,
+    #[serde(default)]
+    pub layout_cols: u32,
+    #[serde(default)]
+    pub panels: Vec<FigurePanel>,
+    #[serde(default)]
     pub journal: String,
     #[serde(default)]
     pub paper_label: String,
@@ -226,6 +232,8 @@ pub struct Figure {
     pub y_tick_count: u32,
     #[serde(default)]
     pub show_minor_ticks: bool,
+    #[serde(default = "default_true")]
+    pub show_x_axis: bool,
     #[serde(default)]
     pub show_y_axis: bool,
     #[serde(default = "default_tick_direction")]
@@ -250,6 +258,65 @@ pub struct Figure {
     pub hover: Hover,
     #[serde(default)]
     pub legend: Vec<LegendEntry>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FigurePanel {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub x_label: String,
+    #[serde(default)]
+    pub y_label: String,
+    #[serde(default)]
+    pub x_scale: String,
+    #[serde(default)]
+    pub y_scale: String,
+    #[serde(default)]
+    pub x_range: [f64; 2],
+    #[serde(default)]
+    pub y_range: [f64; 2],
+    #[serde(default = "default_true")]
+    pub show_y_axis: bool,
+    #[serde(default = "default_true")]
+    pub show_x_axis: bool,
+    #[serde(default = "default_true")]
+    pub show_legend: bool,
+    #[serde(default)]
+    pub tick_direction: String,
+    #[serde(default = "default_axis_style")]
+    pub axis_style: String,
+    #[serde(default)]
+    pub axis_color: String,
+    #[serde(default = "default_axis_width")]
+    pub axis_width: f64,
+    #[serde(default)]
+    pub show_minor_ticks: bool,
+    #[serde(default)]
+    pub reflines: Vec<RefLine>,
+}
+
+impl Default for FigurePanel {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            x_label: String::new(),
+            y_label: String::new(),
+            x_scale: "Linear".into(),
+            y_scale: "Linear".into(),
+            x_range: [0.0, 1.0],
+            y_range: [0.0, 1.0],
+            show_y_axis: true,
+            show_x_axis: true,
+            show_legend: true,
+            tick_direction: "out".into(),
+            axis_style: "l".into(),
+            axis_color: String::new(),
+            axis_width: default_axis_width(),
+            show_minor_ticks: true,
+            reflines: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -294,6 +361,8 @@ pub struct Plot {
     pub hidden: bool,
     #[serde(default)]
     pub fill: bool,
+    #[serde(default)]
+    pub panel: u32,
     #[serde(default = "default_plot_line_width")]
     pub line_width: f64,
     #[serde(default = "default_plot_symbol_size")]
@@ -314,6 +383,7 @@ impl Default for Plot {
             points: Vec::new(),
             hidden: false,
             fill: false,
+            panel: 0,
             line_width: default_plot_line_width(),
             symbol_size: default_plot_symbol_size(),
             line_style: default_plot_line_style(),

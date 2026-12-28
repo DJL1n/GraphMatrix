@@ -511,9 +511,12 @@ def _render_figure(
                     _spine.set_color(axis_color)
                     _spine._gm_custom_color = axis_color
                 _spine.set_linewidth(axis_width * factor)
-                if axis_style != "box" and _name in ("top", "right"):
-                    _spine.set_alpha(0.35)
-                    _spine.set_linewidth(max(0.5, axis_width * 0.6) * factor)
+                if _name in ("top", "right"):
+                    if axis_style in ("two-line", "two_line", "twoline"):
+                        _spine.set_visible(False)
+                    elif axis_style != "box":
+                        _spine.set_alpha(0.35)
+                        _spine.set_linewidth(max(0.5, axis_width * 0.6) * factor)
 
         if not getattr(layer, "show_y_axis", True):
             ax_left.tick_params(axis="y", which="both", left=False, labelleft=False)

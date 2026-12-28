@@ -73,7 +73,7 @@ impl GraphMatrixApp {
         });
         if let Some(err) = &error {
             self.snapshot.console.transcript.push(gm_bridge::ConsoleBlock::Error {
-                text: format!("✗ {err}"),
+                text: err.clone(),
             });
         } else if let Some(repr) = &result_repr {
             if stdout.trim() != repr.trim() {
@@ -729,6 +729,19 @@ impl GraphMatrixApp {
                                     playable: true,
                                     path: saved_path.clone(),
                                 });
+                                if let Ok(entries) =
+                                    std::fs::read_dir(&self.snapshot.console.script_folder)
+                                {
+                                    self.snapshot.console.script_files = entries
+                                        .filter_map(|entry| entry.ok())
+                                        .filter(|entry| {
+                                            entry
+                                                .path()
+                                                .extension()
+                                                .is_some_and(|ext| ext == "py")
+                                        })
+                                        .count() as u32;
+                                }
                                 self.modal = None;
                                 self.status_message = Some(format!("Saved macro {name} → {saved_path}"));
                             }
@@ -824,6 +837,7 @@ impl GraphMatrixApp {
                                             line_style: "solid".into(),
                                             hidden: false,
                                             fill: false,
+                                            panel: 0,
                                         });
                                         fig.legend.push(gm_bridge::LegendEntry {
                                             name: "Digitized".into(),
@@ -1987,20 +2001,31 @@ impl GraphMatrixApp {
             cx.notify();
             return;
         }
-        if id == "fig.axis_style_l" || id == "fig.axis_style_box" {
+        if id == "fig.axis_style_l"
+            || id == "fig.axis_style_box"
+            || id == "fig.axis_style_two_line"
+        {
             if self.has_graph() {
                 self.push_undo();
-                let style = if id.ends_with("_box") { "box" } else { "l" };
+                let style = if id.ends_with("_box") {
+                    "box"
+                } else if id.ends_with("_two_line") {
+                    "two-line"
+                } else {
+                    "l"
+                };
                 self.active_figure_mut().axis_style = style.to_string();
                 self.bridge_best_effort(
                     "graph.apply",
                     json!({"fields": {"axis_style": style}}),
                 );
                 self.mark_dirty();
-                self.status_message = Some(format!(
-                    "Axis border → {}",
-                    if style == "box" { "full closed rectangle" } else { "L-shape only" }
-                ));
+                let label = match style {
+                    "box" => "Rectangle axes",
+                    "two-line" => "Two-line axes",
+                    _ => "Default",
+                };
+                self.status_message = Some(format!("Axis border → {label}"));
             }
             self.context_menu = None;
             cx.notify();
@@ -2478,7 +2503,7 @@ impl GraphMatrixApp {
             }
             "ws.formula.apply" | "ws.apply_formula" => {
                 let expr = self.snapshot.worksheet.formula_text.clone();
-                self.worksheet_apply_formula(&expr, cx);
+                self.worksheet_apply_cell_formula(&expr, cx);
             }
             "ws.formula.cancel" => {
                 let val = self.snapshot.worksheet.formula_value.clone();
@@ -3191,7 +3216,80 @@ impl GraphMatrixApp {
             }
             return;
         }
+        if action == "quick.axis_style_menu" {
+            if let Some(open) = self.quick_settings.as_mut() {
+                open.axis_style_menu_open = !open.axis_style_menu_open;
+                open.tick_menu_open = false;
+            }
+            return;
+        }
+        if action == "quick.tick_menu" {
+            if let Some(open) = self.quick_settings.as_mut() {
+                open.tick_menu_open = !open.tick_menu_open;
+                open.axis_style_menu_open = false;
+            }
+            return;
+        }
+        if let Some(raw) = action.strip_prefix("quick.axis_style:") {
+            let (value, label) = match raw {
+                "two-line" | "two_line" => ("two-line", "Two-line axes"),
+                "box" | "rectangle" => ("box", "Rectangle axes"),
+                _ => ("l", "Default"),
+            };
+            if self.has_graph() {
+                self.push_undo();
+                self.active_figure_mut().axis_style = value.to_string();
+                self.bridge_best_effort(
+                    "graph.apply",
+                    json!({"fields": {"axis_style": value}}),
+                );
+                self.mark_dirty();
+                self.status_message = Some(format!("Border style → {label}"));
+            }
+            if let Some(open) = self.quick_settings.as_mut() {
+                open.axis_style_menu_open = false;
+            }
+            return;
+        }
+        if let Some(raw) = action.strip_prefix("quick.tick_direction:") {
+            let value = match raw {
+                "in" => "in",
+                "inout" | "middle" => "inout",
+                _ => "out",
+            };
+            let label = match value {
+                "in" => "In",
+                "inout" => "Middle",
+                _ => "Out",
+            };
+            if self.has_graph() {
+                self.push_undo();
+                self.active_figure_mut().tick_direction = value.to_string();
+                self.bridge_best_effort(
+                    "graph.apply",
+                    json!({"fields": {"tick_direction": value}}),
+                );
+                self.mark_dirty();
+                self.status_message = Some(format!("Tick direction → {label}"));
+            }
+            if let Some(open) = self.quick_settings.as_mut() {
+                open.tick_menu_open = false;
+            }
+            return;
+        }
         match action {
+            "quick.axis_color" => {
+                self.open_color_picker(
+                    ColorTarget::Axis,
+                    Some((qs.x + 258.0, qs.y + 34.0)),
+                );
+                return;
+            }
+            "quick.axis_width" => {
+                self.begin_edit_target(EditTarget::AxisWidth);
+                self.status_message = Some("Edit axis thickness and press Enter".into());
+                return;
+            }
             "quick.font_picker" => {
                 self.open_font_picker(target, Some((qs.x + 258.0, qs.y + 34.0)));
             }

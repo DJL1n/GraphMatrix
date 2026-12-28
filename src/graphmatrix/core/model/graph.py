@@ -325,7 +325,8 @@ class Layer:
     show_legend: bool = True
     minor_ticks: bool = True
     tick_direction: str = "out"
-    #: "l" = L-shaped axes with light lines closing the panel; "box" = full box.
+    #: "l" = default (L-shaped axes with light closing lines);
+    #: "two-line" = only the left/bottom axis lines; "box" = full rectangle.
     axis_style: str = "l"
     axis_color: str = ""  # empty = theme ink
     axis_width: float = 1.4
@@ -352,7 +353,16 @@ class Layer:
                 value = "absolute"
         if name == "tick_direction":
             value = str(value or "out").lower()
-            if value in ("both", "inout", "in-out", "in_out", "inward + outward"):
+            if value in (
+                "both",
+                "inout",
+                "in-out",
+                "in_out",
+                "inward + outward",
+                "middle",
+                "mid",
+                "center",
+            ):
                 value = "inout"
             elif value in ("inward", "inside", "in"):
                 value = "in"
@@ -361,8 +371,9 @@ class Layer:
             if value not in TICK_DIRECTIONS:
                 value = "out"
         if name == "axis_style":
-            value = str(value or "l").lower()
+            value = str(value or "l").lower().strip()
             if value in (
+                "default",
                 "l-shape",
                 "lshape",
                 "open",
@@ -372,7 +383,17 @@ class Layer:
             ):
                 value = "l"
             elif value in (
+                "two-line",
+                "two_line",
+                "twoline",
+                "two line",
+                "two-line axes",
+                "two line axes",
+            ):
+                value = "two-line"
+            elif value in (
                 "rectangle",
+                "rectangle axes",
                 "closed",
                 "full",
                 "frame",
@@ -381,7 +402,7 @@ class Layer:
                 "closed rectangle",
             ):
                 value = "box"
-            if value not in ("l", "box"):
+            if value not in ("l", "box", "two-line"):
                 value = "l"
         super().__setattr__(name, value)
 

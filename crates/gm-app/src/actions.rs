@@ -836,6 +836,25 @@ impl GraphMatrixApp {
             .unwrap_or_else(|_| ".".into())
     }
 
+    pub(crate) fn sync_export_aspect_height(&mut self) {
+        if !self.snapshot.export.match_aspect {
+            return;
+        }
+        let Ok(width) = self.snapshot.export.width_mm.trim().parse::<f64>() else {
+            return;
+        };
+        let fig = self.active_figure();
+        if width <= 0.0 || fig.width_mm <= 0.0 || fig.height_mm <= 0.0 {
+            return;
+        }
+        let height = (width * fig.height_mm / fig.width_mm * 1000.0).round() / 1000.0;
+        let mut text = format!("{height:.3}");
+        if text.contains('.') {
+            text = text.trim_end_matches('0').trim_end_matches('.').to_string();
+        }
+        self.snapshot.export.height_mm = text;
+    }
+
     pub(crate) fn export_script(&mut self, cx: &mut Context<Self>) {
         let dir = self.default_export_dir();
         let default_path = format!(
@@ -1231,6 +1250,7 @@ impl GraphMatrixApp {
             json!({
                 "start": format!("{}{}", column_letter(col_offset), 1),
                 "values": values,
+                "column_names": [x_name, y_name],
                 "sheet": format!("{book_name}/{sheet_name}"),
             }),
         );
@@ -3045,6 +3065,7 @@ impl GraphMatrixApp {
                     line_style: "solid".into(),
                     hidden: false,
                     fill: false,
+                    panel: 0,
                 });
                 fig.legend.push(gm_bridge::LegendEntry {
                     name: legend.clone(),
@@ -3594,6 +3615,7 @@ impl GraphMatrixApp {
         fig.legend_y = 88.0;
         fig.legend_bg_opacity = self.prefs.legend_bg_opacity;
         fig.show_minor_ticks = true;
+        fig.show_x_axis = true;
         fig.show_y_axis = true;
         fig.tick_direction = "out".into();
         fig.axis_style = "l".into();
@@ -3667,6 +3689,7 @@ line_width: 2.0,
                     line_style: "solid".into(),
                     hidden: false,
                     fill: false,
+                    panel: 0,
                 });
                 fig.legend.push(gm_bridge::LegendEntry {
                     name: y_name.clone(),
@@ -3811,6 +3834,7 @@ line_width: 2.0,
             EditTarget::FigureYMax => self.start_edit(target, format!("{}", self.active_figure().y_range[1]), true, true),
             EditTarget::AnnotationSize => self.start_edit(target, format!("{}", self.active_figure().annotation.size), true, true),
             EditTarget::AnnotationColor => self.start_edit(target, self.active_figure().annotation.color.clone(), false, true),
+            EditTarget::AxisWidth => self.start_edit(target, format!("{}", self.active_figure().axis_width), true, true),
             EditTarget::RefLineValue(i) => {
                 let text = self
                     .active_figure()
@@ -4033,6 +4057,13 @@ line_width: 2.0,
                     self.active_figure_mut().annotation.color = hex.to_uppercase();
                 }
             }
+            EditTarget::AxisWidth => {
+                if let Ok(v) = text.trim().parse::<f64>() {
+                    if v.is_finite() && v > 0.0 {
+                        self.active_figure_mut().axis_width = v.clamp(0.2, 20.0);
+                    }
+                }
+            }
             EditTarget::RefLineValue(i) => {
                 if let Ok(v) = text.parse::<f64>() {
                     if let Some(line) = self.active_figure_mut().reflines.get_mut(i) {
@@ -4063,7 +4094,10 @@ line_width: 2.0,
                     }
                 }
             }
-            EditTarget::ExportWidth => self.snapshot.export.width_mm = text,
+            EditTarget::ExportWidth => {
+                self.snapshot.export.width_mm = text;
+                self.sync_export_aspect_height();
+            }
             EditTarget::ExportHeight => self.snapshot.export.height_mm = text,
             EditTarget::ExportResolution => self.snapshot.export.resolution = text,
             EditTarget::ExportSaveTo => self.snapshot.export.save_to = text,
@@ -4235,6 +4269,27 @@ line_width: 2.0,
             EditTarget::AnnotationSize | EditTarget::AnnotationColor => {
                 self.sync_annotation_to_bridge();
                 self.status_message = Some(format!("Annotation updated → {}", edit.text));
+            }
+            EditTarget::AxisWidth => {
+                match edit.text.trim().parse::<f64>() {
+                    Ok(v) if v.is_finite() && v > 0.0 => {
+                        let width = v.clamp(0.2, 20.0);
+                        self.active_figure_mut().axis_width = width;
+                        self.bridge_best_effort(
+                            "graph.apply",
+                            json!({"fields": {"axis_width": width}}),
+                        );
+                        self.mark_dirty();
+                        self.status_message = Some(format!("Axis thickness → {width:.2}"));
+                    }
+                    _ => {
+                        if let Ok(original) = edit.original.trim().parse::<f64>() {
+                            self.active_figure_mut().axis_width = original;
+                        }
+                        self.status_message =
+                            Some("Axis thickness must be a positive number".into());
+                    }
+                }
             }
             EditTarget::FillStart | EditTarget::FillStop | EditTarget::FillStep => {
                 let props = &self.snapshot.worksheet.column_props;

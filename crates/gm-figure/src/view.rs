@@ -10,7 +10,8 @@ use gm_bridge::{Figure, Plot};
 use gm_ui::{FONT_MONO, FONT_SANS, Theme};
 
 use crate::layout::{
-    FigureLayout, Rect, figure_font_name, figure_style, line_style_dashes, sample_series,
+    FigureLayout, PanelLayout, Rect, figure_font_name, figure_style, line_style_dashes,
+    sample_series, uses_panels,
 };
 use crate::marker::{
     MarkerShape, marker_is_solid, marker_polygon, marker_segments, marker_shape,
@@ -223,6 +224,69 @@ fn hover_in_view(fig: &Figure) -> bool {
         && fig.hover.y <= fig.y_range[1]
 }
 
+fn panel_figure(fig: &Figure, panel_index: usize, multi: bool) -> Figure {
+    let mut out = fig.clone();
+    if !multi {
+        return out;
+    }
+    let Some(meta) = fig.panels.get(panel_index) else {
+        return out;
+    };
+    out.plots = fig
+        .plots
+        .iter()
+        .filter(|p| p.panel as usize == panel_index)
+        .cloned()
+        .collect();
+    out.x_range = meta.x_range;
+    out.y_range = meta.y_range;
+    out.x_scale = fig.x_scale.clone();
+    out.y_scale = fig.y_scale.clone();
+    out.show_x_axis = meta.show_x_axis;
+    out.show_y_axis = meta.show_y_axis;
+    out.reflines = meta.reflines.clone();
+    out.annotation.leader = out.annotation.leader && panel_index == 0;
+    out.hover.active = out.hover.active && panel_index == 0;
+    out
+}
+
+fn panel_layout(layout: &FigureLayout, panel: &PanelLayout) -> FigureLayout {
+    let mut out = layout.clone();
+    out.plot = panel.plot;
+    out.x_label = panel.x_label;
+    out.y_label = panel.y_label;
+    out.x_range = panel.x_range;
+    out.y_range = panel.y_range;
+    out.x_log = panel.x_log;
+    out.y_log = panel.y_log;
+    out.x_ticks = panel.x_ticks.clone();
+    out.y_ticks = panel.y_ticks.clone();
+    out
+}
+
+fn paint_panels(
+    origin: Point<Pixels>,
+    fig: &Figure,
+    layout: &FigureLayout,
+    opts: &FigureRenderOptions,
+    scale: f32,
+    window: &mut Window,
+) {
+    let multi = uses_panels(fig);
+    for (index, panel) in layout.panels.iter().enumerate() {
+        let fig_for_panel = panel_figure(fig, index, multi);
+        let layout_for_panel = panel_layout(layout, panel);
+        paint_plot(
+            origin,
+            &fig_for_panel,
+            &layout_for_panel,
+            opts,
+            scale,
+            window,
+        );
+    }
+}
+
 fn paint_plot(
     origin: Point<Pixels>,
     fig: &Figure,
@@ -254,16 +318,18 @@ fn paint_plot(
         |window| {
             // Grid lines follow the active axis ticks so zoom/pan stays readable.
             if fig.show_grid {
-                for (value, _) in &layout.x_ticks {
-                    let x = layout.map_x(*value);
-                    stroke_line(
-                        window,
-                        origin,
-                        (x, plot.y),
-                        (x, plot.bottom()),
-                        1.0 * z,
-                        grid,
-                    );
+                if fig.show_x_axis {
+                    for (value, _) in &layout.x_ticks {
+                        let x = layout.map_x(*value);
+                        stroke_line(
+                            window,
+                            origin,
+                            (x, plot.y),
+                            (x, plot.bottom()),
+                            1.0 * z,
+                            grid,
+                        );
+                    }
                 }
                 if fig.show_y_axis {
                     for (value, _) in &layout.y_ticks {
@@ -456,15 +522,18 @@ fn paint_plot(
             spine,
         );
     }
-    stroke_line(
-        window,
-        origin,
-        (plot.x, plot.bottom()),
-        (plot.right(), plot.bottom()),
-        spine_w,
-        spine,
-    );
+    if fig.show_x_axis {
+        stroke_line(
+            window,
+            origin,
+            (plot.x, plot.bottom()),
+            (plot.right(), plot.bottom()),
+            spine_w,
+            spine,
+        );
+    }
     let pale = rgb(style.grid_color);
+    let two_line = fig.axis_style.eq_ignore_ascii_case("two-line");
     if fig.axis_style.eq_ignore_ascii_case("box") {
         stroke_line(
             window,
@@ -482,7 +551,7 @@ fn paint_plot(
             spine_w,
             spine,
         );
-    } else {
+    } else if !two_line {
         stroke_line(
             window,
             origin,
@@ -517,21 +586,23 @@ fn paint_plot(
             _ => (plot.x - len, plot.x),
         }
     };
-    if fig.show_minor_ticks {
-        for pair in layout.x_ticks.windows(2) {
-            let (a, b) = (pair[0].0, pair[1].0);
-            for k in 1..5 {
-                let value = a + (b - a) * k as f64 / 5.0;
-                let x = layout.map_x(value);
-                let (y0, y1) = x_tick(2.5 * z);
-                stroke_line(window, origin, (x, y0), (x, y1), 0.8 * z, minor);
+    if fig.show_x_axis {
+        if fig.show_minor_ticks {
+            for pair in layout.x_ticks.windows(2) {
+                let (a, b) = (pair[0].0, pair[1].0);
+                for k in 1..5 {
+                    let value = a + (b - a) * k as f64 / 5.0;
+                    let x = layout.map_x(value);
+                    let (y0, y1) = x_tick(2.5 * z);
+                    stroke_line(window, origin, (x, y0), (x, y1), 0.8 * z, minor);
+                }
             }
         }
-    }
-    for (value, _) in &layout.x_ticks {
-        let x = layout.map_x(*value);
-        let (y0, y1) = x_tick(4.5 * z);
-        stroke_line(window, origin, (x, y0), (x, y1), 1.1 * z, minor);
+        for (value, _) in &layout.x_ticks {
+            let x = layout.map_x(*value);
+            let (y0, y1) = x_tick(4.5 * z);
+            stroke_line(window, origin, (x, y0), (x, y1), 1.1 * z, minor);
+        }
     }
     if fig.show_y_axis {
         if fig.show_minor_ticks {
@@ -577,7 +648,7 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
     let canvas_el = canvas(
         move |_bounds, _window, _cx| (),
         move |bounds, _state, window, _cx| {
-            paint_plot(
+            paint_panels(
                 bounds.origin,
                 &paint_fig,
                 &paint_layout,
@@ -642,142 +713,147 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
         );
     }
 
-    // X ticks.
-    for (value, label) in &layout.x_ticks {
-        let x = layout.map_x(*value);
-        paper = paper.child(
-            div()
-                .absolute()
-                .left(px(x - 22.0 * z))
-                .top(px(layout.plot.bottom() + 9.0 * z))
-                .w(px(44.0 * z))
-                .flex()
-                .justify_center()
-                .font_family(figure_font(&fig.tick_font))
-                .text_size(px(style.tick_pt * z))
-                .font_weight(FontWeight(400.0))
-                .line_height(px(style.tick_pt * 1.2 * z))
-                .text_color(rgb(style.ink_secondary))
-                .whitespace_nowrap()
-                .child(render_math(&format!("${label}$"))),
-        );
-    }
-
-    // Y ticks.
-    if fig.show_y_axis {
-        for (value, label) in &layout.y_ticks {
-            let y = layout.map_y(*value);
+    // Per-panel ticks and axis labels (one panel for single-panel figures).
+    let multi = uses_panels(fig);
+    for (panel_index, panel) in layout.panels.iter().enumerate() {
+        let panel_fig = panel_figure(fig, panel_index, multi);
+        if panel_fig.show_x_axis {
+            for (value, label) in &panel.x_ticks {
+                let x = panel.map_x(*value);
+                paper = paper.child(
+                    div()
+                        .absolute()
+                        .left(px(x - 22.0 * z))
+                        .top(px(panel.plot.bottom() + 9.0 * z))
+                        .w(px(44.0 * z))
+                        .flex()
+                        .justify_center()
+                        .font_family(figure_font(&panel_fig.tick_font))
+                        .text_size(px(style.tick_pt * z))
+                        .font_weight(FontWeight(400.0))
+                        .line_height(px(style.tick_pt * 1.2 * z))
+                        .text_color(rgb(style.ink_secondary))
+                        .whitespace_nowrap()
+                        .child(render_math(&format!("${label}$"))),
+                );
+            }
+        }
+        if panel_fig.show_y_axis {
+            for (value, label) in &panel.y_ticks {
+                let y = panel.map_y(*value);
+                paper = paper.child(
+                    div()
+                        .absolute()
+                        .left(px(panel.plot.x - 54.0 * z))
+                        .top(px(y - 6.5 * z))
+                        .w(px(42.0 * z))
+                        .flex()
+                        .justify_end()
+                        .font_family(figure_font(&panel_fig.tick_font))
+                        .text_size(px(style.tick_pt * z))
+                        .font_weight(FontWeight(400.0))
+                        .line_height(px(style.tick_pt * 1.2 * z))
+                        .text_color(rgb(style.ink_secondary))
+                        .whitespace_nowrap()
+                        .child(render_math(&format!("${label}$"))),
+                );
+            }
+        }
+        if panel_fig.show_x_axis && !panel_fig.x_label.trim().is_empty() {
             paper = paper.child(
                 div()
                     .absolute()
-                    .left(px(layout.plot.x - 54.0 * z))
-                    .top(px(y - 6.5 * z))
-                    .w(px(42.0 * z))
+                    .left(px(panel.x_label.x))
+                    .top(px(panel.x_label.y))
+                    .w(px(panel.x_label.w))
                     .flex()
-                    .justify_end()
-                    .font_family(figure_font(&fig.tick_font))
-                    .text_size(px(style.tick_pt * z))
-                    .font_weight(FontWeight(400.0))
-                    .line_height(px(style.tick_pt * 1.2 * z))
-                    .text_color(rgb(style.ink_secondary))
+                    .justify_center()
+                    .font_family(figure_font(&panel_fig.label_font))
+                    .text_size(px(style.label_pt * z))
+                    .font_weight(FontWeight(600.0))
+                    .line_height(px(style.label_pt * 1.2 * z))
+                    .text_color(rgb(style.ink))
                     .whitespace_nowrap()
-                    .child(render_math(&format!("${label}$"))),
+                    .child(render_math(&panel_fig.x_label)),
             );
         }
-    }
-
-    // X axis label.
-    paper = paper.child(
-        div()
-            .absolute()
-            .left(px(layout.x_label.x))
-            .top(px(layout.x_label.y))
-            .w(px(layout.x_label.w))
-            .flex()
-            .justify_center()
-            .font_family(figure_font(&fig.label_font))
-            .text_size(px(style.label_pt * z))
-            .font_weight(FontWeight(600.0))
-            .line_height(px(style.label_pt * 1.2 * z))
-            .text_color(rgb(style.ink))
-            .whitespace_nowrap()
-            .child(render_math(&fig.x_label)),
-    );
-
-    // Y axis label: glyph outlines in a rotated SVG asset, tinted ink.
-    if fig.show_y_axis {
-        let y_label_pt = style.label_pt;
-        let y_label_text = render_math(&fig.y_label);
-        let y_label_family = figure_font_name(&fig.label_font);
-        let y_label_w = gm_ui::text_outline::measure_text_width_for_family(
-            &y_label_text,
-            y_label_pt,
-            600,
-            &y_label_family,
-        ) * z;
-        let y_label_path = gm_ui::text_outline::rotated_text_path_for_family(
-            &y_label_text,
-            y_label_pt,
-            600,
-            &y_label_family,
-        );
-        paper = paper.child(
-            svg()
-                .path(y_label_path)
-                .absolute()
-                .left(px((layout.plot.x - 67.0 * z).max(2.0 * z)))
-                .top(px(layout.plot.y + (layout.plot.h - y_label_w) * 0.5))
-                .w(px(16.0 * z))
-                .h(px(y_label_w))
-                .text_color(rgb(style.ink)),
-        );
+        if panel_fig.show_y_axis && !panel_fig.y_label.trim().is_empty() {
+            let y_label_pt = style.label_pt;
+            let y_label_text = render_math(&panel_fig.y_label);
+            let y_label_family = figure_font_name(&panel_fig.label_font);
+            let y_label_w = gm_ui::text_outline::measure_text_width_for_family(
+                &y_label_text,
+                y_label_pt,
+                600,
+                &y_label_family,
+            ) * z;
+            let y_label_path = gm_ui::text_outline::rotated_text_path_for_family(
+                &y_label_text,
+                y_label_pt,
+                600,
+                &y_label_family,
+            );
+            paper = paper.child(
+                svg()
+                    .path(y_label_path)
+                    .absolute()
+                    .left(px((panel.plot.x - 67.0 * z).max(2.0 * z)))
+                    .top(px(panel.plot.y + (panel.plot.h - y_label_w) * 0.5))
+                    .w(px(16.0 * z))
+                    .h(px(y_label_w))
+                    .text_color(rgb(style.ink)),
+            );
+        }
     }
 
     // Reference line labels.
-    for refline in &fig.reflines {
-        if refline.label.is_empty() {
-            continue;
-        }
-        if refline.axis == "h"
-            && refline.value >= fig.y_range[0]
-            && refline.value <= fig.y_range[1]
-        {
-            let y = layout.map_y(refline.value);
-            paper = paper.child(
-                div()
-                    .absolute()
-                    .left(px(layout.plot.right() - 118.0 * z))
-                    .top(px(y - 15.0 * z))
-                    .w(px(110.0 * z))
-                    .flex()
-                    .justify_end()
-                    .font_family(FONT_MONO)
-                    .text_size(px(9.5 * z))
-                    .font_weight(FontWeight(400.0))
-                    .line_height(px(12.0 * z))
-                    .text_color(rgb(style.ink_secondary))
-                    .whitespace_nowrap()
-                    .child(render_math(&refline.label)),
-            );
-        } else if refline.axis != "h"
-            && refline.value >= fig.x_range[0]
-            && refline.value <= fig.x_range[1]
-        {
-            let x = layout.map_x(refline.value);
-            paper = paper.child(
-                div()
-                    .absolute()
-                    .left(px((x + 5.0 * z).min(layout.plot.right() - 90.0 * z)).max(px(layout.plot.x + 2.0 * z)))
-                    .top(px(layout.plot.y + 4.0 * z))
-                    .w(px(110.0 * z))
-                    .font_family(FONT_MONO)
-                    .text_size(px(9.5 * z))
-                    .font_weight(FontWeight(400.0))
-                    .line_height(px(12.0 * z))
-                    .text_color(rgb(style.ink_secondary))
-                    .whitespace_nowrap()
-                    .child(render_math(&refline.label)),
-            );
+    for (panel_index, panel) in layout.panels.iter().enumerate() {
+        let panel_fig = panel_figure(fig, panel_index, multi);
+        for refline in &panel_fig.reflines {
+            if refline.label.is_empty() {
+                continue;
+            }
+            if refline.axis == "h"
+                && refline.value >= panel.y_range[0]
+                && refline.value <= panel.y_range[1]
+            {
+                let y = panel.map_y(refline.value);
+                paper = paper.child(
+                    div()
+                        .absolute()
+                        .left(px(panel.plot.right() - 118.0 * z))
+                        .top(px(y - 15.0 * z))
+                        .w(px(110.0 * z))
+                        .flex()
+                        .justify_end()
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5 * z))
+                        .font_weight(FontWeight(400.0))
+                        .line_height(px(12.0 * z))
+                        .text_color(rgb(style.ink_secondary))
+                        .whitespace_nowrap()
+                        .child(render_math(&refline.label)),
+                );
+            } else if refline.axis != "h"
+                && refline.value >= panel.x_range[0]
+                && refline.value <= panel.x_range[1]
+            {
+                let x = panel.map_x(refline.value);
+                paper = paper.child(
+                    div()
+                        .absolute()
+                        .left(px((x + 5.0 * z).min(panel.plot.right() - 90.0 * z)).max(px(panel.plot.x + 2.0 * z)))
+                        .top(px(panel.plot.y + 4.0 * z))
+                        .w(px(110.0 * z))
+                        .font_family(FONT_MONO)
+                        .text_size(px(9.5 * z))
+                        .font_weight(FontWeight(400.0))
+                        .line_height(px(12.0 * z))
+                        .text_color(rgb(style.ink_secondary))
+                        .whitespace_nowrap()
+                        .child(render_math(&refline.label)),
+                );
+            }
         }
     }
 
@@ -802,7 +878,11 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
                 .border(px((1.0 * z).max(0.5)))
                 .border_color(rgb(style.grid_color));
         }
+        let mut seen_legend = std::collections::HashSet::new();
         for entry in &fig.legend {
+            if !seen_legend.insert(entry.name.clone()) {
+                continue;
+            }
             let Some(plot) = fig
                 .plots
                 .iter()

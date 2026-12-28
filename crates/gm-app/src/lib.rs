@@ -284,6 +284,7 @@ pub enum QuickTarget {
     YLabel,
     PlotArea,
     PlotSeries(usize),
+    Axes,
 }
 
 #[derive(Clone, Debug)]
@@ -292,6 +293,8 @@ pub struct QuickSettings {
     pub y: f32,
     pub target: QuickTarget,
     pub line_menu_open: bool,
+    pub axis_style_menu_open: bool,
+    pub tick_menu_open: bool,
 }
 
 /// The 8 built-in plot colours; the selector also offers 10 saved slots.
@@ -389,54 +392,69 @@ fn quick_target_at(
     {
         return Some(QuickTarget::Subtitle);
     }
-    if !fig.x_label.trim().is_empty() && layout.x_label.contains(x, y) {
-        return Some(QuickTarget::XLabel);
-    }
-    if fig.show_y_axis && !fig.y_label.trim().is_empty() && layout.y_label.contains(x, y) {
-        return Some(QuickTarget::YLabel);
-    }
-    let plot = layout.plot;
-    if x >= plot.x - 16.0
-        && x <= plot.right() + 16.0
-        && y >= plot.bottom() - 1.0
-        && y <= plot.bottom() + 34.0
-    {
-        return Some(QuickTarget::XTicks);
-    }
-    if fig.show_y_axis
-        && x >= plot.x - 68.0
-        && x <= plot.x - 2.0
-        && y >= plot.y - 10.0
-        && y <= plot.bottom() + 10.0
-    {
-        return Some(QuickTarget::YTicks);
-    }
-    if plot.contains(x, y) {
-        let mut best: Option<(usize, f32)> = None;
-        for (index, plot_spec) in fig.plots.iter().enumerate() {
-            if plot_spec.hidden || plot_spec.points.len() < 2 {
-                continue;
-            }
-            let mut min_d = f32::INFINITY;
-            let mut prev: Option<(f32, f32)> = None;
-            for pt in &plot_spec.points {
-                let current = layout.map(pt[0], pt[1]);
-                if let Some(prev) = prev {
-                    let d = point_segment_distance(x, y, prev, current);
-                    if d < min_d {
-                        min_d = d;
-                    }
+    let multi = layout.panels.len() > 1;
+    for (panel_index, panel) in layout.panels.iter().enumerate() {
+        let plot = panel.plot;
+        if !fig.x_label.trim().is_empty()
+            && (!multi || panel.show_x_axis)
+            && panel.x_label.contains(x, y)
+        {
+            return Some(QuickTarget::XLabel);
+        }
+        if fig.show_y_axis
+            && !fig.y_label.trim().is_empty()
+            && (!multi || panel.show_y_axis)
+            && panel.y_label.contains(x, y)
+        {
+            return Some(QuickTarget::YLabel);
+        }
+        if (!multi || panel.show_x_axis)
+            && x >= plot.x - 16.0
+            && x <= plot.right() + 16.0
+            && y >= plot.bottom() - 1.0
+            && y <= plot.bottom() + 34.0
+        {
+            return Some(QuickTarget::XTicks);
+        }
+        if fig.show_y_axis
+            && (!multi || panel.show_y_axis)
+            && x >= plot.x - 68.0
+            && x <= plot.x - 2.0
+            && y >= plot.y - 10.0
+            && y <= plot.bottom() + 10.0
+        {
+            return Some(QuickTarget::YTicks);
+        }
+        if plot.contains(x, y) {
+            let mut best: Option<(usize, f32)> = None;
+            for (index, plot_spec) in fig.plots.iter().enumerate() {
+                if multi && plot_spec.panel as usize != panel_index {
+                    continue;
                 }
-                prev = Some(current);
+                if plot_spec.hidden || plot_spec.points.len() < 2 {
+                    continue;
+                }
+                let mut min_d = f32::INFINITY;
+                let mut prev: Option<(f32, f32)> = None;
+                for pt in &plot_spec.points {
+                    let current = panel.map(pt[0], pt[1]);
+                    if let Some(prev) = prev {
+                        let d = point_segment_distance(x, y, prev, current);
+                        if d < min_d {
+                            min_d = d;
+                        }
+                    }
+                    prev = Some(current);
+                }
+                if min_d <= 10.0 && best.is_none_or(|(_, best_d)| min_d < best_d) {
+                    best = Some((index, min_d));
+                }
             }
-            if min_d <= 10.0 && best.is_none_or(|(_, best_d)| min_d < best_d) {
-                best = Some((index, min_d));
+            if let Some((index, _)) = best {
+                return Some(QuickTarget::PlotSeries(index));
             }
+            return Some(QuickTarget::PlotArea);
         }
-        if let Some((index, _)) = best {
-            return Some(QuickTarget::PlotSeries(index));
-        }
-        return Some(QuickTarget::PlotArea);
     }
     None
 }
@@ -453,6 +471,7 @@ pub enum EditTarget {
     FigureYMax,
     AnnotationSize,
     AnnotationColor,
+    AxisWidth,
     RefLineValue(usize),
     RefLineLabel(usize),
     PlotLegend(usize),
@@ -1164,10 +1183,13 @@ impl GraphMatrixApp {
         self.ws_scroll_x = self.ws_scroll_x.clamp(0.0, max_x);
     }
 
-    /// Scale that fits the paper to roughly 70% of the available canvas width.
+    /// Scale that fits the paper to roughly 70% of the canvas width and 80%
+    /// of its height, so tall paper (A4/Letter) still opens fully visible.
     fn page_fit_scale(&self) -> f32 {
-        let (paper_w, _) = gm_figure::paper_size(self.active_figure());
-        (self.canvas_width * 0.70 / paper_w.max(1.0)).max(0.05)
+        let (paper_w, paper_h) = gm_figure::paper_size(self.active_figure());
+        let fit_w = self.canvas_width * 0.70 / paper_w.max(1.0);
+        let fit_h = self.canvas_height * 0.80 / paper_h.max(1.0);
+        fit_w.min(fit_h).max(0.05)
     }
 
     /// Effective on-screen page scale: auto-fit × user page zoom.
@@ -1922,6 +1944,8 @@ impl GraphMatrixApp {
                     y: start_win.1,
                     target,
                     line_menu_open: false,
+                    axis_style_menu_open: false,
+                    tick_menu_open: false,
                 });
             }
         }
@@ -1939,88 +1963,21 @@ impl GraphMatrixApp {
         let scale = gm_ui::ui_scale();
         let win_x = event.position.x.to_f64() as f32 / scale;
         let win_y = event.position.y.to_f64() as f32 / scale;
+        // Any right-click on the figure paper opens the axes menu. Restricting
+        // it to a narrow strip around the spines made it easy to miss when
+        // clicking tick labels, axis labels or the title area.
         if !self.pointer_over_paper(win_x, win_y) {
             return;
         }
-        let z = self.page_scale();
-        let local_x = (win_x - self.paper_origin.0) / z;
-        let local_y = (win_y - self.paper_origin.1) / z;
-        let display = self.display_figure();
-        let layout = gm_figure::FigureLayout::compute(&display);
-        let plot = layout.plot;
-        let near_x_axis = local_x >= plot.x - 6.0
-            && local_x <= plot.right() + 14.0
-            && local_y >= plot.bottom() - 12.0
-            && local_y <= plot.bottom() + 36.0;
-        let near_y_axis = display.show_y_axis
-            && local_x >= plot.x - 52.0
-            && local_x <= plot.x + 12.0
-            && local_y >= plot.y - 12.0
-            && local_y <= plot.bottom() + 12.0;
-        if !near_x_axis && !near_y_axis {
-            return;
-        }
-        let fig = self.active_figure();
-        let current_style = if fig.axis_style.eq_ignore_ascii_case("box") {
-            "Full closed rectangle"
-        } else {
-            "L-shape only"
-        };
-        let current_ticks = match fig.tick_direction.to_ascii_lowercase().as_str() {
-            "in" => "Inward",
-            "inout" => "In/out",
-            _ => "Outward",
-        };
-        self.quick_settings = None;
+        self.context_menu = None;
         self.open_menu = None;
-        self.context_menu = Some(ContextMenu {
+        self.quick_settings = Some(QuickSettings {
             x: win_x,
             y: win_y,
-            title: format!("Axes · {current_style} · ticks {current_ticks}"),
-            items: vec![
-                ContextMenuItem {
-                    label: "Border style: L-shape only".into(),
-                    action: Some("fig.axis_style_l".into()),
-                    shortcut: None,
-                    danger: false,
-                },
-                ContextMenuItem {
-                    label: "Border style: Full closed rectangle".into(),
-                    action: Some("fig.axis_style_box".into()),
-                    shortcut: None,
-                    danger: false,
-                },
-                ContextMenuItem {
-                    label: "Axis colour…".into(),
-                    action: Some("fig.axis_color".into()),
-                    shortcut: None,
-                    danger: false,
-                },
-                ContextMenuItem {
-                    label: "Axis thickness…".into(),
-                    action: Some("fig.axis_width".into()),
-                    shortcut: None,
-                    danger: false,
-                },
-                ContextMenuItem {
-                    label: "Tick direction: Outward".into(),
-                    action: Some("fig.tick_direction_out".into()),
-                    shortcut: None,
-                    danger: false,
-                },
-                ContextMenuItem {
-                    label: "Tick direction: Inward".into(),
-                    action: Some("fig.tick_direction_in".into()),
-                    shortcut: None,
-                    danger: false,
-                },
-                ContextMenuItem {
-                    label: "Tick direction: In/out".into(),
-                    action: Some("fig.tick_direction_inout".into()),
-                    shortcut: None,
-                    danger: false,
-                },
-            ],
+            target: QuickTarget::Axes,
+            line_menu_open: false,
+            axis_style_menu_open: false,
+            tick_menu_open: false,
         });
         cx.notify();
     }

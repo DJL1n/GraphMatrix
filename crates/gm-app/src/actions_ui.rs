@@ -470,14 +470,21 @@ impl GraphMatrixApp {
                 self.mark_dirty();
             }
             Act::ToggleExportFlag(bit) => {
+                let mut sync_aspect = false;
                 let e = &mut self.snapshot.export;
                 match bit {
                     0 => e.preserve_zoom = !e.preserve_zoom,
                     1 => e.transparent = !e.transparent,
                     2 => e.white_print = !e.white_print,
                     3 => e.include_grid = !e.include_grid,
-                    4 => e.match_aspect = !e.match_aspect,
+                    4 => {
+                        e.match_aspect = !e.match_aspect;
+                        sync_aspect = e.match_aspect;
+                    }
                     _ => {}
+                }
+                if sync_aspect {
+                    self.sync_export_aspect_height();
                 }
             }
             Act::SetExportFormat(idx) => {
@@ -740,7 +747,8 @@ impl GraphMatrixApp {
                     "White · 180 × 120 mm",
                     "Light · 90 × 60 mm",
                     "Dark · 90 × 60 mm",
-                    "A4 · 210 × 297 mm",
+                    "A4 portrait · 210 × 297 mm",
+                    "A4 landscape · 297 × 210 mm",
                     "Letter · 216 × 279 mm",
                 ],
             ),
@@ -1151,8 +1159,13 @@ impl GraphMatrixApp {
                         fig.width_mm = 90.0;
                         fig.height_mm = 60.0;
                     } else if choice.contains("A4") {
-                        fig.width_mm = 210.0;
-                        fig.height_mm = 297.0;
+                        if choice.to_lowercase().contains("landscape") {
+                            fig.width_mm = 297.0;
+                            fig.height_mm = 210.0;
+                        } else {
+                            fig.width_mm = 210.0;
+                            fig.height_mm = 297.0;
+                        }
                     } else if choice.contains("Letter") {
                         fig.width_mm = 216.0;
                         fig.height_mm = 279.0;
@@ -2129,6 +2142,7 @@ impl GraphMatrixApp {
             line_style: "solid".into(),
             hidden: false,
             fill: false,
+            panel: 0,
         });
         fig.legend.push(gm_bridge::LegendEntry {
             name: legend.clone(),
@@ -3336,6 +3350,7 @@ line_width: 2.0,
                 line_style: "solid".into(),
                 hidden: false,
                 fill: false,
+                panel: 0,
             });
             fig.legend.push(gm_bridge::LegendEntry {
                 name: curve_name.clone(),
@@ -3553,6 +3568,14 @@ impl GraphMatrixApp {
     ) {
         let active_graph = snapshot.project.active_graph;
         let has_live_figures = !snapshot.figures.is_empty();
+        let old_sheet = (
+            self.snapshot.worksheet.book.clone(),
+            self.snapshot.worksheet.sheet.clone(),
+        );
+        let old_annotation_text = self.snapshot.figure.annotation.text.clone();
+        let editing_keep = self.editing.take();
+        let annotation_edit_keep = self.annotation_editing.take();
+        let selected_plot_keep = self.selected_plot;
         self.snapshot = snapshot;
         self.sheet_cache.clear();
         if has_live_figures {
@@ -3572,9 +3595,22 @@ impl GraphMatrixApp {
             self.active_tab = active_graph.min(self.figures.len() - 1);
             self.snapshot.figure = self.figures[self.active_tab].clone();
         }
-        self.editing = None;
-        self.annotation_editing = None;
-        self.selected_plot = None;
+        let new_sheet = (
+            self.snapshot.worksheet.book.clone(),
+            self.snapshot.worksheet.sheet.clone(),
+        );
+        self.editing = if old_sheet == new_sheet { editing_keep } else { None };
+        let new_annotation_text = self.snapshot.figure.annotation.text.clone();
+        self.annotation_editing = if old_annotation_text == new_annotation_text {
+            annotation_edit_keep
+        } else {
+            None
+        };
+        if let Some(fig) = self.figures.get(self.active_tab) {
+            self.selected_plot = selected_plot_keep.filter(|idx| *idx < fig.plots.len());
+        } else {
+            self.selected_plot = None;
+        }
         self.dragging = None;
         self.pan_drag = None;
         self.page_pan_drag = None;

@@ -916,6 +916,24 @@ class BridgeRuntime:
             ),
         }
 
+    @staticmethod
+    def _unique_legend(plots: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        seen: set[tuple[str, str]] = set()
+        legend: list[dict[str, Any]] = []
+        for p in plots:
+            key = (str(p["legend"]), str(p["color"]))
+            if key in seen:
+                continue
+            seen.add(key)
+            legend.append(
+                {
+                    "name": p["legend"],
+                    "color": p["color"],
+                    "symbol": bool(p["symbol"]),
+                }
+            )
+        return legend
+
     def _figure_from_state(
         self, base: dict[str, Any], graph_override: Any = None
     ) -> dict[str, Any]:
@@ -934,6 +952,9 @@ class BridgeRuntime:
                     "title": "",
                     "subtitle": "",
                     "graph_type": "simple",
+                    "layout_rows": 1,
+                    "layout_cols": 1,
+                    "panels": [],
                     "journal": "Default",
                     "paper_label": "Light · 180 × 120 mm",
                     "width_mm": 180.0,
@@ -962,6 +983,7 @@ class BridgeRuntime:
                     "x_tick_count": 0,
                     "y_tick_count": 0,
                     "show_minor_ticks": True,
+                    "show_x_axis": True,
                     "show_y_axis": True,
                     "layer_name": "Layer 1",
                     "layer_count": 1,
@@ -987,11 +1009,13 @@ class BridgeRuntime:
         layers = list(graph.layers) or [graph.first_layer]
         layer = layers[0]
         plots: list[dict[str, Any]] = []
+        layer_data: list[dict[str, Any]] = []
         all_x: list[float] = []
         all_y: list[float] = []
-        color_idx = 0
-        for plot_layer in layers:
-            for spec in plot_layer.plots:
+        for panel_index, plot_layer in enumerate(layers):
+            layer_x: list[float] = []
+            layer_y: list[float] = []
+            for plot_index, spec in enumerate(plot_layer.plots):
                 data = resolve_plot(self.state.project, spec)
                 if data is None:
                     continue
@@ -1003,13 +1027,14 @@ class BridgeRuntime:
                     continue
                 all_x.extend(xs.tolist())
                 all_y.extend(ys.tolist())
+                layer_x.extend(xs.tolist())
+                layer_y.extend(ys.tolist())
                 step = max(1, xs.size // 2400)
                 style = str(getattr(spec.style, "value", spec.style))
                 color = (
                     str(spec.color or "").lstrip("#")
-                    or SERIES_COLORS[color_idx % len(SERIES_COLORS)]
+                    or SERIES_COLORS[plot_index % len(SERIES_COLORS)]
                 )
-                color_idx += 1
                 plots.append(
                     {
                         "name": spec.legend or spec.y,
@@ -1032,12 +1057,14 @@ class BridgeRuntime:
                         ),
                         "hidden": bool(getattr(spec, "hidden", False)),
                         "fill": bool(getattr(spec, "fill", False)),
+                        "panel": panel_index,
                         "points": [
                             [float(x), float(y)]
                             for x, y in zip(xs[::step], ys[::step], strict=False)
                         ],
                     }
                 )
+            layer_data.append({"layer": plot_layer, "x": layer_x, "y": layer_y})
         if all_x:
             x_min = (
                 float(layer.x_min) if layer.x_min is not None else float(np.min(all_x))
@@ -1063,6 +1090,108 @@ class BridgeRuntime:
                 x_max = x_max + (x_max - x_min) * 0.02
         else:
             x_min, x_max, y_min, y_max = 0.0, 1.0, -1.0, 1.0
+        graph_type = str(getattr(graph, "graph_type", "simple") or "simple")
+        layout_rows = max(1, int(getattr(graph, "layout_rows", 1) or 1))
+        layout_cols = max(1, int(getattr(graph, "layout_cols", 1) or 1))
+
+        def _layer_range(
+            layer_obj: Any,
+            lx: list[float],
+            ly: list[float],
+            fallback_x: list[float],
+            fallback_y: list[float],
+        ) -> tuple[list[float], list[float]]:
+            if not lx or not ly:
+                rx = list(fallback_x)
+                ry = list(fallback_y)
+            else:
+                lx0 = (
+                    float(layer_obj.x_min)
+                    if layer_obj.x_min is not None
+                    else float(np.min(lx))
+                )
+                lx1 = (
+                    float(layer_obj.x_max)
+                    if layer_obj.x_max is not None
+                    else float(np.max(lx))
+                )
+                ly0 = (
+                    float(layer_obj.y_min)
+                    if layer_obj.y_min is not None
+                    else float(np.min(ly))
+                )
+                ly1 = (
+                    float(layer_obj.y_max)
+                    if layer_obj.y_max is not None
+                    else float(np.max(ly))
+                )
+                if lx1 <= lx0:
+                    lx1 = lx0 + 1.0
+                if ly1 <= ly0:
+                    ly1 = ly0 + 1.0
+                pad = (ly1 - ly0) * 0.08
+                ly0, ly1 = ly0 - pad, ly1 + pad
+                if layer_obj.x_min is None:
+                    lx0 = lx0 - (lx1 - lx0) * 0.02
+                if layer_obj.x_max is None:
+                    lx1 = lx1 + (lx1 - lx0) * 0.02
+                rx, ry = [lx0, lx1], [ly0, ly1]
+            if graph_type == "stack":
+                rx = [x_min, x_max]
+            elif graph_type == "x-twin":
+                ry = [y_min, y_max]
+            return rx, ry
+
+        panels_payload: list[dict[str, Any]] = []
+        for panel_index, entry in enumerate(layer_data):
+            plot_layer = entry["layer"]
+            rx, ry = _layer_range(
+                plot_layer,
+                entry["x"],
+                entry["y"],
+                [x_min, x_max],
+                [y_min, y_max],
+            )
+            panels_payload.append(
+                {
+                    "name": plot_layer.name,
+                    "x_label": plot_layer.x_label,
+                    "y_label": plot_layer.y_label,
+                    "x_scale": AxisScale(plot_layer.x_scale).value.capitalize(),
+                    "y_scale": AxisScale(plot_layer.y_scale).value.capitalize(),
+                    "x_range": rx,
+                    "y_range": ry,
+                    "show_y_axis": bool(plot_layer.show_y_axis),
+                    "show_x_axis": not (
+                        graph_type == "stack" and panel_index != len(layer_data) - 1
+                    ),
+                    "show_legend": bool(plot_layer.show_legend),
+                    "tick_direction": str(
+                        getattr(plot_layer, "tick_direction", "out") or "out"
+                    ),
+                    "axis_style": str(getattr(plot_layer, "axis_style", "l") or "l"),
+                    "axis_color": str(
+                        getattr(plot_layer, "axis_color", "") or ""
+                    ).lstrip("#"),
+                    "axis_width": float(getattr(plot_layer, "axis_width", 1.4) or 1.4),
+                    "show_minor_ticks": bool(plot_layer.minor_ticks),
+                    "reflines": [
+                        {
+                            "axis": "h" if rl.orientation == "h" else "v",
+                            "value": float(rl.position),
+                            "label": rl.label,
+                        }
+                        for rl in plot_layer.ref_lines
+                    ],
+                }
+            )
+        multi_panel = (
+            len(panels_payload) > 1
+            and layout_rows * layout_cols > 1
+            and graph_type != "stack-line"
+        )
+        top_x_range = panels_payload[0]["x_range"] if multi_panel else [x_min, x_max]
+        top_y_range = panels_payload[0]["y_range"] if multi_panel else [y_min, y_max]
         graph_layout = getattr(graph, "layout", None)
         if not isinstance(graph_layout, dict):
             graph_layout = {}
@@ -1111,13 +1240,16 @@ class BridgeRuntime:
                 "legend_x": float(graph_layout.get("legend_x", 486.0)),
                 "legend_y": float(graph_layout.get("legend_y", 88.0)),
                 "legend_bg_opacity": float(graph_layout.get("legend_bg_opacity", 0.8)),
-                "graph_type": str(getattr(graph, "graph_type", "simple") or "simple"),
+                "graph_type": graph_type,
+                "layout_rows": layout_rows,
+                "layout_cols": layout_cols,
+                "panels": panels_payload,
                 "x_label": layer.x_label,
                 "y_label": layer.y_label,
                 "x_scale": AxisScale(layer.x_scale).value.capitalize(),
                 "y_scale": AxisScale(layer.y_scale).value.capitalize(),
-                "x_range": [x_min, x_max],
-                "y_range": [y_min, y_max],
+                "x_range": top_x_range,
+                "y_range": top_y_range,
                 "show_legend": bool(layer.show_legend),
                 "show_grid": bool(graph.show_grid),
                 "tick_direction": str(getattr(layer, "tick_direction", "out") or "out"),
@@ -1135,18 +1267,14 @@ class BridgeRuntime:
                 "x_tick_count": int(graph_layout.get("x_tick_count", 0) or 0),
                 "y_tick_count": int(graph_layout.get("y_tick_count", 0) or 0),
                 "show_minor_ticks": bool(layer.minor_ticks),
+                "show_x_axis": bool(
+                    panels_payload[0]["show_x_axis"] if panels_payload else True
+                ),
                 "show_y_axis": bool(layer.show_y_axis),
                 "layer_name": layers[-1].name if len(layers) > 1 else layer.name,
                 "layer_count": len(layers),
                 "plots": plots,
-                "legend": [
-                    {
-                        "name": p["legend"],
-                        "color": p["color"],
-                        "symbol": bool(p["symbol"]),
-                    }
-                    for p in plots
-                ],
+                "legend": self._unique_legend(plots),
                 "reflines": [
                     {
                         "axis": "h" if rl.orientation == "h" else "v",
@@ -1492,6 +1620,7 @@ class BridgeRuntime:
         self.console_input = ""
         self.console_last_ms = "–"
         self.console_last_points = "–"
+        self.live_state = {"running": False, "source": "", "rows": 0}
         self._project_history.append("new")
         self._bump()
         return {
@@ -1541,6 +1670,7 @@ class BridgeRuntime:
         self.analysis_selected_tool_snapshot = None
         self.analysis_form_snapshot = None
         self.analysis_toggles_snapshot = None
+        self.live_state = {"running": False, "source": "", "rows": 0}
         self._project_history.append(str(path))
         self._bump()
         return {
@@ -1865,7 +1995,7 @@ class BridgeRuntime:
                     fields["axis_width"] = float(value)
             elif key in ("tick_direction", "ticks"):
                 raw = str(value or "out").strip().lower()
-                if raw in ("both", "in-out", "in_out"):
+                if raw in ("both", "in-out", "in_out", "middle", "mid", "center"):
                     raw = "inout"
                 elif raw in ("inward", "inside"):
                     raw = "in"
