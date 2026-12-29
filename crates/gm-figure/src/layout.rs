@@ -376,11 +376,15 @@ impl FigureLayout {
             let y_log = y_scale.eq_ignore_ascii_case("log");
             let x_ticks = if x_log {
                 log_ticks(x_range[0], x_range[1], x_target)
+            } else if fig.x_tick_count > 0 {
+                explicit_ticks(x_range[0], x_range[1], x_target)
             } else {
                 nice_ticks(x_range[0], x_range[1], x_target)
             };
             let y_ticks = if y_log {
                 log_ticks(y_range[0], y_range[1], y_target)
+            } else if fig.y_tick_count > 0 {
+                explicit_ticks(y_range[0], y_range[1], y_target)
             } else {
                 nice_ticks(y_range[0], y_range[1], y_target)
             };
@@ -579,6 +583,30 @@ pub fn nice_ticks(min: f64, max: f64, target: usize) -> Vec<(f64, String)> {
         value += step;
     }
     values
+}
+
+/// Generate exactly `count` evenly spaced major ticks across the domain.
+/// Used when the user explicitly sets a major-tick count so the visible
+/// tick count tracks the setting regardless of nice-step rounding.
+pub fn explicit_ticks(min: f64, max: f64, count: usize) -> Vec<(f64, String)> {
+    if !min.is_finite() || !max.is_finite() || max <= min {
+        return Vec::new();
+    }
+    let n = count.max(2);
+    let step = (max - min) / (n - 1) as f64;
+    let decimals = ((0.0 - step.log10()).ceil().max(0.0) as usize + 1).min(4);
+    (0..n)
+        .map(|i| {
+            let value = if i == 0 {
+                min
+            } else if i + 1 == n {
+                max
+            } else {
+                min + step * i as f64
+            };
+            (value, format_tick_value(value, decimals))
+        })
+        .collect()
 }
 
 /// Generate log-spaced ticks (1, 2, 5 × 10^n) inside a positive domain.
@@ -955,5 +983,28 @@ mod tests {
             line_style_dashes("dash"),
             line_style_dashes("double-dash")
         );
+    }
+}
+
+
+#[cfg(test)]
+mod explicit_tick_tests {
+    use super::*;
+    use gm_bridge::demo_snapshot;
+
+    #[test]
+    fn explicit_tick_count_is_honored() {
+        for count in 2..=12u32 {
+            let mut fig = demo_snapshot().figure;
+            fig.x_range = [7.92, 12.082];
+            fig.y_range = [8.6, 10.8];
+            fig.x_tick_count = count;
+            fig.y_tick_count = count;
+            let layout = FigureLayout::compute(&fig);
+            assert_eq!(layout.x_ticks.len(), count as usize);
+            assert_eq!(layout.y_ticks.len(), count as usize);
+            assert_eq!(layout.x_ticks.first().unwrap().0, 7.92);
+            assert_eq!(layout.x_ticks.last().unwrap().0, 12.082);
+        }
     }
 }

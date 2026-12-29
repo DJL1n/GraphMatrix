@@ -243,7 +243,27 @@ pub(crate) fn load_preferences() -> crate::Preferences {
     if prefs.plot_theme.trim().is_empty() {
         prefs.plot_theme = "Precision Instrument".into();
     }
+    if !matches!(prefs.ui_refresh_rate_hz, 0 | 30 | 60 | 90) {
+        prefs.ui_refresh_rate_hz = 0;
+    }
     prefs
+}
+
+pub(crate) fn refresh_rate_label(hz: u32) -> String {
+    if hz == 0 {
+        "Native".into()
+    } else {
+        hz.to_string()
+    }
+}
+
+pub(crate) fn parse_refresh_rate(value: &str) -> u32 {
+    match value.trim().to_lowercase().as_str() {
+        "30" => 30,
+        "60" => 60,
+        "90" => 90,
+        _ => 0,
+    }
 }
 
 /// Normalise a hex colour to uppercase `RRGGBB` (accepts `#rgb`/`#rrggbb`).
@@ -605,19 +625,19 @@ impl GraphMatrixApp {
     }
 
     pub(crate) fn save_project_to(&mut self, path: Option<&str>, cx: &mut Context<Self>) {
-        let target = path
-            .map(str::to_string)
-            .or_else(|| {
-                if self.snapshot.project.path.trim().is_empty() {
-                    None
-                } else {
-                    Some(self.snapshot.project.path.clone())
-                }
-            });
+        let target = path.map(str::to_string).or_else(|| {
+            let current = self.snapshot.project.path.trim();
+            if current.is_empty() || std::path::Path::new(current).starts_with(std::env::temp_dir()) {
+                None
+            } else {
+                Some(current.to_string())
+            }
+        });
         let Some(target) = target else {
             self.save_project_as(cx);
             return;
         };
+        let target = crate::actions::ensure_project_extension(&target);
         match self.rpc("project.save", json!({ "path": target })) {
             Ok(result) => {
                 let saved = result
@@ -641,11 +661,62 @@ impl GraphMatrixApp {
         }
     }
 
-    pub(crate) fn save_project_as(&mut self, _cx: &mut Context<Self>) {
-        let default_path = if self.snapshot.project.path.trim().is_empty() {
-            format!("{}.rsproj", self.snapshot.project.name.replace(' ', "_"))
+    pub(crate) fn save_project_as(&mut self, cx: &mut Context<Self>) {
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        let current = self.snapshot.project.path.trim();
+        let (directory, suggested_name) = if !current.is_empty()
+            && !std::path::Path::new(current).starts_with(std::env::temp_dir())
+        {
+            let path = std::path::Path::new(current);
+            (
+                path.parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(|| std::path::PathBuf::from(&home)),
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_string),
+            )
         } else {
-            self.snapshot.project.path.clone()
+            (
+                std::path::PathBuf::from(&home),
+                Some(format!(
+                    "{}.rsproj",
+                    self.snapshot.project.name.replace(' ', "_")
+                )),
+            )
+        };
+        let receiver = cx.prompt_for_new_path(&directory, suggested_name.as_deref());
+        cx.spawn(async move |this, cx| match receiver.await {
+            Ok(Ok(Some(path))) => {
+                let path = path.to_string_lossy().to_string();
+                let _ = this.update(cx, |this, cx| {
+                    this.save_project_to(Some(&path), cx);
+                });
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(err)) => {
+                let _ = this.update(cx, |this, cx| {
+                    this.notify_error(format!("Save dialog unavailable: {err}"), cx);
+                    this.open_save_project_as_form(cx);
+                });
+            }
+            Err(_) => {}
+        })
+        .detach();
+    }
+
+    pub(crate) fn open_save_project_as_form(&mut self, _cx: &mut Context<Self>) {
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        let current = self.snapshot.project.path.trim();
+        let default_path = if !current.is_empty()
+            && !std::path::Path::new(current).starts_with(std::env::temp_dir())
+        {
+            current.to_string()
+        } else {
+            std::path::Path::new(&home)
+                .join(format!("{}.rsproj", self.snapshot.project.name.replace(' ', "_")))
+                .to_string_lossy()
+                .into_owned()
         };
         self.modal = Some(Modal::Form(ModalForm {
             title: "Save project as".into(),
@@ -4178,15 +4249,17 @@ line_width: 2.0,
                 );
             }
             EditTarget::PlotLegend(i) => {
+                let (layer, within) = self.plot_bridge_index(*i);
                 self.bridge_best_effort(
                     "graph.update_plot",
-                    json!({"index": i, "legend": edit.text}),
+                    json!({"layer": layer, "index": within, "legend": edit.text}),
                 );
             }
             EditTarget::PlotColor(i) => {
+                let (layer, within) = self.plot_bridge_index(*i);
                 self.bridge_best_effort(
                     "graph.update_plot",
-                    json!({"index": i, "color": edit.text}),
+                    json!({"layer": layer, "index": within, "color": edit.text}),
                 );
             }
             EditTarget::FigureXLabel => {
@@ -4629,5 +4702,45 @@ mod tests {
         assert_eq!(column_letter_pub(0), "A");
         assert_eq!(column_letter_pub(25), "Z");
         assert_eq!(column_letter_pub(26), "Z");
+    }
+}
+
+pub(crate) fn ensure_project_extension(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    if std::path::Path::new(trimmed).extension().is_none() {
+        format!("{trimmed}.rsproj")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[cfg(test)]
+mod save_dialog_tests {
+    use super::ensure_project_extension;
+
+    #[test]
+    fn appends_rsproj_when_missing() {
+        assert_eq!(ensure_project_extension("/tmp/chart"), "/tmp/chart.rsproj");
+        assert_eq!(ensure_project_extension("/tmp/chart.rsproj"), "/tmp/chart.rsproj");
+        assert_eq!(ensure_project_extension("  "), "");
+    }
+}
+
+#[cfg(test)]
+mod refresh_rate_tests {
+    use super::{parse_refresh_rate, refresh_rate_label};
+
+    #[test]
+    fn refresh_rate_options_roundtrip() {
+        assert_eq!(parse_refresh_rate("Native"), 0);
+        assert_eq!(parse_refresh_rate("30"), 30);
+        assert_eq!(parse_refresh_rate("60"), 60);
+        assert_eq!(parse_refresh_rate("90"), 90);
+        assert_eq!(parse_refresh_rate("144"), 0);
+        assert_eq!(refresh_rate_label(0), "Native");
+        assert_eq!(refresh_rate_label(60), "60");
     }
 }

@@ -121,6 +121,7 @@ class BridgeRuntime:
             "discard_warnings": True,
             "export_dir": "",
             "plot_theme": "Precision Instrument",
+            "ui_refresh_rate_hz": 0,
         }
         self.last_analysis: dict[str, Any] | None = None
         self.analysis_history: list[dict[str, Any]] = []
@@ -917,6 +918,19 @@ class BridgeRuntime:
         }
 
     @staticmethod
+    def _ordered_legend(
+        plots: list[dict[str, Any]], graph_layout: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        legend = BridgeRuntime._unique_legend(plots)
+        order = graph_layout.get("legend_order")
+        if isinstance(order, list):
+            positions = {str(name): idx for idx, name in enumerate(order)}
+            legend.sort(
+                key=lambda entry: positions.get(str(entry.get("name")), len(positions))
+            )
+        return legend
+
+    @staticmethod
     def _unique_legend(plots: list[dict[str, Any]]) -> list[dict[str, Any]]:
         seen: set[tuple[str, str]] = set()
         legend: list[dict[str, Any]] = []
@@ -982,6 +996,8 @@ class BridgeRuntime:
                     "subtitle_size": 0.0,
                     "x_tick_count": 0,
                     "y_tick_count": 0,
+                    "x_minor_tick_count": 4,
+                    "y_minor_tick_count": 4,
                     "show_minor_ticks": True,
                     "show_x_axis": True,
                     "show_y_axis": True,
@@ -1195,6 +1211,22 @@ class BridgeRuntime:
         graph_layout = getattr(graph, "layout", None)
         if not isinstance(graph_layout, dict):
             graph_layout = {}
+
+        def _axis_override(key: str, fallback: Any) -> Any:
+            if key in graph_layout:
+                return graph_layout[key]
+            return fallback
+
+        if "x_min" in graph_layout and "x_max" in graph_layout:
+            top_x_range = [
+                float(graph_layout["x_min"]),
+                float(graph_layout["x_max"]),
+            ]
+        if "y_min" in graph_layout and "y_max" in graph_layout:
+            top_y_range = [
+                float(graph_layout["y_min"]),
+                float(graph_layout["y_max"]),
+            ]
         journal_name = str(getattr(graph, "journal_preset", "") or "")
         journal_label = journal_name or "Default"
         if "(" in journal_name and "column" in journal_name:
@@ -1244,18 +1276,38 @@ class BridgeRuntime:
                 "layout_rows": layout_rows,
                 "layout_cols": layout_cols,
                 "panels": panels_payload,
-                "x_label": layer.x_label,
-                "y_label": layer.y_label,
-                "x_scale": AxisScale(layer.x_scale).value.capitalize(),
-                "y_scale": AxisScale(layer.y_scale).value.capitalize(),
+                "x_label": str(_axis_override("x_label", layer.x_label)),
+                "y_label": str(_axis_override("y_label", layer.y_label)),
+                "x_scale": AxisScale(
+                    str(_axis_override("x_scale", layer.x_scale)).lower()
+                ).value.capitalize(),
+                "y_scale": AxisScale(
+                    str(_axis_override("y_scale", layer.y_scale)).lower()
+                ).value.capitalize(),
                 "x_range": top_x_range,
                 "y_range": top_y_range,
-                "show_legend": bool(layer.show_legend),
+                "show_legend": bool(_axis_override("show_legend", layer.show_legend)),
                 "show_grid": bool(graph.show_grid),
-                "tick_direction": str(getattr(layer, "tick_direction", "out") or "out"),
-                "axis_style": str(getattr(layer, "axis_style", "l") or "l"),
-                "axis_color": str(getattr(layer, "axis_color", "") or "").lstrip("#"),
-                "axis_width": float(getattr(layer, "axis_width", 1.4) or 1.4),
+                "tick_direction": str(
+                    _axis_override(
+                        "tick_direction",
+                        getattr(layer, "tick_direction", "out") or "out",
+                    )
+                ),
+                "axis_style": str(
+                    _axis_override(
+                        "axis_style", getattr(layer, "axis_style", "l") or "l"
+                    )
+                ),
+                "axis_color": str(
+                    _axis_override("axis_color", getattr(layer, "axis_color", "") or "")
+                    or ""
+                ).lstrip("#"),
+                "axis_width": float(
+                    _axis_override(
+                        "axis_width", getattr(layer, "axis_width", 1.4) or 1.4
+                    )
+                ),
                 "tick_font": str(graph_layout.get("tick_font", "")),
                 "tick_size": float(graph_layout.get("tick_size", 0.0) or 0.0),
                 "label_font": str(graph_layout.get("label_font", "")),
@@ -1266,15 +1318,23 @@ class BridgeRuntime:
                 "subtitle_size": float(graph_layout.get("subtitle_size", 0.0) or 0.0),
                 "x_tick_count": int(graph_layout.get("x_tick_count", 0) or 0),
                 "y_tick_count": int(graph_layout.get("y_tick_count", 0) or 0),
-                "show_minor_ticks": bool(layer.minor_ticks),
+                "x_minor_tick_count": int(
+                    graph_layout.get("x_minor_tick_count", 4) or 4
+                ),
+                "y_minor_tick_count": int(
+                    graph_layout.get("y_minor_tick_count", 4) or 4
+                ),
+                "show_minor_ticks": bool(
+                    _axis_override("minor_ticks", layer.minor_ticks)
+                ),
                 "show_x_axis": bool(
                     panels_payload[0]["show_x_axis"] if panels_payload else True
                 ),
-                "show_y_axis": bool(layer.show_y_axis),
+                "show_y_axis": bool(_axis_override("show_y_axis", layer.show_y_axis)),
                 "layer_name": layers[-1].name if len(layers) > 1 else layer.name,
                 "layer_count": len(layers),
                 "plots": plots,
-                "legend": self._unique_legend(plots),
+                "legend": self._ordered_legend(plots, graph_layout),
                 "reflines": [
                     {
                         "axis": "h" if rl.orientation == "h" else "v",
@@ -2055,6 +2115,8 @@ class BridgeRuntime:
                     fig[key] = float(value or 0.0)
                 elif key in ("x_tick_count", "y_tick_count"):
                     fig[key] = int(value or 0)
+                elif key in ("x_minor_tick_count", "y_minor_tick_count"):
+                    fig[key] = max(1, min(12, int(value or 4)))
                 elif key == "minor_ticks":
                     fig["show_minor_ticks"] = bool(value)
                 elif key == "show_y_axis":
@@ -2166,6 +2228,23 @@ class BridgeRuntime:
                 "subtitle_size",
                 "x_tick_count",
                 "y_tick_count",
+                "x_minor_tick_count",
+                "y_minor_tick_count",
+                "x_label",
+                "y_label",
+                "x_scale",
+                "y_scale",
+                "x_min",
+                "x_max",
+                "y_min",
+                "y_max",
+                "show_legend",
+                "minor_ticks",
+                "show_y_axis",
+                "tick_direction",
+                "axis_style",
+                "axis_color",
+                "axis_width",
             }
             ui_layout_updates = {
                 key: value for key, value in fields.items() if key in ui_layout_keys
@@ -2305,6 +2384,83 @@ class BridgeRuntime:
             self.state.dirty = True
         return {"revision": self._bump(), "name": name}
 
+    def graph_move_layer(self, params: dict[str, Any]) -> dict[str, Any]:
+        from graphmatrix.core.commands import MoveLayerCommand
+
+        graph = self.state.active_graph
+        if graph is None:
+            raise BridgeError("project has no active graph")
+        count = len(graph.layers)
+        if count <= 1:
+            raise BridgeError("cannot reorder a single-layer graph")
+        try:
+            from_index = int(params.get("from", 0))
+            to_index = int(params.get("to", 0))
+        except (TypeError, ValueError) as exc:
+            raise BridgeError("layer indices must be integers") from exc
+        from_index = max(0, min(count - 1, from_index))
+        to_index = max(0, min(count - 1, to_index))
+        if from_index != to_index:
+            if not self.demo_mode:
+                import copy
+
+                try:
+                    current = self._figure_from_state(
+                        copy.deepcopy(self.demo["figure"]), graph_override=graph
+                    )
+                    layout = getattr(graph, "layout", None)
+                    if not isinstance(layout, dict):
+                        layout = {}
+                        graph.layout = layout
+                    for key in (
+                        "x_label",
+                        "y_label",
+                        "x_scale",
+                        "y_scale",
+                        "show_legend",
+                        "minor_ticks",
+                        "show_y_axis",
+                        "tick_direction",
+                        "axis_style",
+                        "axis_color",
+                        "axis_width",
+                        "x_minor_tick_count",
+                        "y_minor_tick_count",
+                    ):
+                        if key in current:
+                            value = current[key]
+                            if key in ("x_scale", "y_scale"):
+                                value = str(value).lower()
+                            layout.setdefault(key, value)
+                    x_range = current.get("x_range") or []
+                    y_range = current.get("y_range") or []
+                    if len(x_range) == 2:
+                        layout.setdefault("x_min", float(x_range[0]))
+                        layout.setdefault("x_max", float(x_range[1]))
+                    if len(y_range) == 2:
+                        layout.setdefault("y_min", float(y_range[0]))
+                        layout.setdefault("y_max", float(y_range[1]))
+                    layout.setdefault(
+                        "legend_order",
+                        [
+                            str(entry.get("name", ""))
+                            for entry in current.get("legend", [])
+                        ],
+                    )
+                    self.state.dirty = True
+                except Exception:  # noqa: BLE001, S110
+                    pass
+                self.state.commands.push(MoveLayerCommand(graph, from_index, to_index))
+                self.state.dirty = True
+            else:
+                layer = graph.layers.pop(from_index)
+                graph.layers.insert(to_index, layer)
+        return {
+            "revision": self._bump(),
+            "from": from_index,
+            "to": to_index,
+        }
+
     def graph_remove_layer(self, params: dict[str, Any]) -> dict[str, Any]:
         from graphmatrix.core.commands import RemoveLayerCommand
 
@@ -2359,6 +2515,18 @@ class BridgeRuntime:
                 layer = graph.layers[min(layer_index, len(graph.layers) - 1)]
                 spec = layer.plots[index]
                 if fields:
+                    if "legend" in fields:
+                        layout = getattr(graph, "layout", None)
+                        if isinstance(layout, dict) and isinstance(
+                            layout.get("legend_order"), list
+                        ):
+                            old_legend = spec.legend
+                            layout["legend_order"] = [
+                                fields["legend"]
+                                if str(name) == str(old_legend)
+                                else name
+                                for name in layout["legend_order"]
+                            ]
                     self.state.commands.push(
                         SetAttributesCommand(spec, "Edit Plot", **fields)
                     )
@@ -5042,6 +5210,7 @@ class BridgeRuntime:
             "graph.duplicate": self.graph_duplicate,
             "graph.add_layer": self.graph_add_layer,
             "graph.remove_layer": self.graph_remove_layer,
+            "graph.move_layer": self.graph_move_layer,
             "graph.add_plot": self.graph_add_plot,
             "graph.update_plot": self.graph_update_plot,
             "graph.remove_plot": self.graph_remove_plot,

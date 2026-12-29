@@ -524,18 +524,43 @@ impl GraphMatrixApp {
             Act::SaveProjectAs => self.save_project_as(cx),
             Act::NewProject => self.new_project(cx),
             Act::OpenProject => {
-                self.modal = Some(Modal::Form(ModalForm {
-                    title: "Open project".into(),
-                    intro: "Enter the project path (.rsproj).".into(),
-                    fields: vec![FormField {
-                        label: "Project path".into(),
-                        value: self.snapshot.project.path.clone(),
-                        mono: true,
-                    }],
-                    active: 0,
-                    action: FormAction::OpenProject,
-                    result: None,
-                }));
+                let receiver = cx.prompt_for_paths(gpui::PathPromptOptions {
+                    files: true,
+                    directories: false,
+                    multiple: false,
+                    prompt: Some("Open project".into()),
+                });
+                cx.spawn(async move |this, cx| match receiver.await {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.first() {
+                            let path = path.to_string_lossy().to_string();
+                            let _ = this.update(cx, |this, cx| {
+                                this.open_project_path(&path, cx);
+                            });
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    Ok(Err(err)) => {
+                        let _ = this.update(cx, |this, cx| {
+                            this.notify_error(format!("File browser unavailable: {err}"), cx);
+                            this.modal = Some(Modal::Form(ModalForm {
+                                title: "Open project".into(),
+                                intro: "Enter the project path (.rsproj).".into(),
+                                fields: vec![FormField {
+                                    label: "Project path".into(),
+                                    value: this.snapshot.project.path.clone(),
+                                    mono: true,
+                                }],
+                                active: 0,
+                                action: FormAction::OpenProject,
+                                result: None,
+                            }));
+                            cx.notify();
+                        });
+                    }
+                    Err(_) => {}
+                })
+                .detach();
             }
             Act::ShowPreferences => self.open_preferences_modal(),
             Act::ShowShortcuts => {
@@ -1132,18 +1157,24 @@ impl GraphMatrixApp {
                 let mut sent_colors = Vec::new();
                 {
                     let fig = self.active_figure_mut();
-                    for (i, plot) in fig.plots.iter_mut().enumerate() {
-                        plot.color = palette[i % palette.len()].to_string();
-                        sent_colors.push((i, plot.color.clone()));
+                    for i in 0..fig.plots.len() {
+                        let layer = fig.plots[i].panel as usize;
+                        let within = fig.plots[..i]
+                            .iter()
+                            .filter(|p| p.panel as usize == layer)
+                            .count();
+                        let color = palette[i % palette.len()].to_string();
+                        fig.plots[i].color = color.clone();
+                        sent_colors.push((layer, within, color));
                     }
                     for (i, entry) in fig.legend.iter_mut().enumerate() {
                         entry.color = palette[i % palette.len()].to_string();
                     }
                 }
-                for (i, color) in sent_colors {
+                for (layer, within, color) in sent_colors {
                     self.bridge_best_effort(
                         "graph.update_plot",
-                        json!({"index": i, "color": color}),
+                        json!({"layer": layer, "index": within, "color": color}),
                     );
                 }
                 self.bridge_best_effort("graph.apply", json!({"fields": {"plot_theme": choice}}));
@@ -1355,6 +1386,11 @@ impl GraphMatrixApp {
                     value: format!("{:.0}", self.prefs.legend_bg_opacity * 100.0),
                     mono: true,
                 },
+                FormField {
+                    label: "UI refresh rate (Hz)".into(),
+                    value: crate::actions::refresh_rate_label(self.prefs.ui_refresh_rate_hz),
+                    mono: false,
+                },
             ],
             toggles: vec![
                 ("Light chrome".to_string(), self.light),
@@ -1421,7 +1457,13 @@ impl GraphMatrixApp {
             .unwrap_or(self.prefs.legend_bg_opacity * 100.0)
             .clamp(0.0, 100.0)
             / 100.0;
+        self.prefs.ui_refresh_rate_hz = p
+            .fields
+            .get(5)
+            .map(|f| crate::actions::parse_refresh_rate(&f.value))
+            .unwrap_or(self.prefs.ui_refresh_rate_hz);
         gm_ui::set_ui_zoom_percent(self.prefs.ui_zoom);
+        gpui::set_target_frame_rate(self.prefs.ui_refresh_rate_hz);
         let payload = json!({
             "chrome_theme": if self.light { "light" } else { "dark" },
             "canvas_theme": self.prefs.canvas_theme,
@@ -1434,6 +1476,7 @@ impl GraphMatrixApp {
             "export_dir": self.prefs.export_dir,
             "show_readout": self.prefs.show_readout,
             "legend_bg_opacity": self.prefs.legend_bg_opacity,
+            "ui_refresh_rate_hz": self.prefs.ui_refresh_rate_hz,
         });
         crate::actions::save_preferences(&self.prefs);
         self.bridge_best_effort("prefs.set", payload);
@@ -1772,18 +1815,40 @@ impl GraphMatrixApp {
         match self.workspace {
             Workspace::Figure => {
                 if let Some(idx) = self.selected_plot.take() {
-                    let fig = self.active_figure_mut();
-                    if idx < fig.plots.len() {
-                        fig.plots.remove(idx);
-                        if idx < fig.legend.len() {
-                            fig.legend.remove(idx);
+                    if idx < self.active_figure().plots.len() {
+                        let (layer, within) = self.plot_bridge_index(idx);
+                        let removed_name = {
+                            let fig = self.active_figure_mut();
+                            let plot = fig.plots.remove(idx);
+                            let names: std::collections::HashSet<String> = fig
+                                .plots
+                                .iter()
+                                .map(|p| p.legend.clone())
+                                .collect();
+                            fig.legend.retain(|entry| {
+                                entry.name != plot.legend
+                                    && entry.name != plot.name
+                                    || names.contains(&entry.name)
+                            });
+                            plot.legend
+                        };
+                        if self.bridge.is_some() {
+                            match self.rpc(
+                                "graph.remove_plot",
+                                json!({"layer": layer, "index": within}),
+                            ) {
+                                Ok(_) => {
+                                    self.refresh_snapshot_from_bridge(cx);
+                                }
+                                Err(err) => {
+                                    self.sync_figures();
+                                    self.notify_error(format!("Delete plot failed: {err}"), cx);
+                                    return;
+                                }
+                            }
                         }
-                        self.bridge_best_effort(
-                            "graph.remove_plot",
-                            json!({"index": idx, "layer": 0}),
-                        );
                         self.mark_dirty();
-                        self.status_message = Some("Deleted plot".into());
+                        self.status_message = Some(format!("Deleted plot {removed_name}"));
                     }
                 } else if self.selected_annotation {
                     self.active_figure_mut().annotation.text.clear();
@@ -1820,23 +1885,195 @@ impl GraphMatrixApp {
         cx.notify();
     }
 
-    pub(crate) fn add_layer(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh_snapshot_from_bridge(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.bridge.is_none() {
+            return false;
+        }
+        if let Ok(value) = self.rpc("snapshot.full", json!({})) {
+            if let Ok(snapshot) = Self::snapshot_from_value(value) {
+                self.apply_live_snapshot(snapshot, Vec::new(), cx);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn plot_bridge_index(&self, idx: usize) -> (usize, usize) {
+        plot_bridge_index_in(&self.active_figure().plots, idx)
+    }
+
+    pub(crate) fn begin_layer_drag(&mut self, layer_idx: usize, y: f32, cx: &mut Context<Self>) {
+        self.layer_drag = Some(crate::LayerDragState {
+            from: layer_idx,
+            start_y: y,
+            target: layer_idx,
+        });
+        self.status_message = Some("Drag to reorder layer".into());
+        cx.notify();
+    }
+
+    pub(crate) fn layer_drag_move(&mut self, event: &gpui::MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(drag) = self.layer_drag.clone() else {
+            return;
+        };
+        if event.pressed_button != Some(gpui::MouseButton::Left) {
+            self.layer_drag = None;
+            return;
+        }
+        let y = event.position.y.to_f64() as f32 / gm_ui::ui_scale();
+        let fig = self.active_figure();
+        let count = fig.layer_count.max(fig.panels.len() as u32).max(1) as usize;
+        if drag.from >= count {
+            self.layer_drag = None;
+            return;
+        }
+        let start_display = count - 1 - drag.from;
+        let delta = ((y - drag.start_y) / 33.0).round() as isize;
+        let target_display =
+            (start_display as isize + delta).clamp(0, count as isize - 1) as usize;
+        let target = count - 1 - target_display;
+        if target != drag.target {
+            self.layer_drag = Some(crate::LayerDragState { target, ..drag });
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn finish_layer_drag(&mut self, cx: &mut Context<Self>) {
+        if let Some(drag) = self.layer_drag.take() {
+            if drag.target != drag.from {
+                self.move_layer(drag.from, drag.target, cx);
+            } else {
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn reorder_layers_local(&mut self, from: usize, to: usize) {
+        let fig = self.active_figure_mut();
+        let count = fig.layer_count.max(fig.panels.len() as u32).max(1) as usize;
+        if from >= count || to >= count || from == to {
+            return;
+        }
+        while fig.panels.len() < count {
+            fig.panels.push(gm_bridge::FigurePanel::default());
+        }
+        let mut order: Vec<usize> = (0..count).collect();
+        let moved = order.remove(from);
+        order.insert(to, moved);
+        let mut new_index = vec![0usize; count];
+        for (pos, &old) in order.iter().enumerate() {
+            new_index[old] = pos;
+        }
+        let old_panels = fig.panels.clone();
+        for (pos, &old) in order.iter().enumerate() {
+            if let Some(panel) = old_panels.get(old) {
+                fig.panels[pos] = panel.clone();
+            }
+        }
+        for plot in fig.plots.iter_mut() {
+            let old = plot.panel as usize;
+            if old < count {
+                plot.panel = new_index[old] as u32;
+            }
+        }
+        fig.plots.sort_by_key(|p| p.panel);
+        let order_names: Vec<String> = fig.plots.iter().map(|p| p.legend.clone()).collect();
+        fig.legend.sort_by_key(|entry| {
+            order_names
+                .iter()
+                .position(|name| *name == entry.name)
+                .unwrap_or(usize::MAX)
+        });
+        fig.layer_count = count as u32;
+        if let Some(last) = fig.panels.last() {
+            if !last.name.trim().is_empty() {
+                fig.layer_name = last.name.clone();
+            }
+        }
+    }
+
+    pub(crate) fn move_layer(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if !self.has_graph() || from == to {
+            return;
+        }
+        let count = {
+            let fig = self.active_figure();
+            fig.layer_count.max(fig.panels.len() as u32).max(1) as usize
+        };
+        if from >= count || to >= count {
+            return;
+        }
         self.push_undo();
-        let n = self
-            .active_figure()
-            .layer_name
-            .rsplit(' ')
-            .next()
-            .and_then(|s| s.parse::<u32>().ok())
-            .unwrap_or(1)
-            + 1;
+        if self.bridge.is_some() {
+            match self
+                .rpc("graph.move_layer", json!({"from": from, "to": to}))
+            {
+                Ok(_) => {
+                    if !self.refresh_snapshot_from_bridge(cx) {
+                        self.reorder_layers_local(from, to);
+                    }
+                }
+                Err(err) => {
+                    self.notify_error(format!("Move layer failed: {err}"), cx);
+                    return;
+                }
+            }
+        } else {
+            self.reorder_layers_local(from, to);
+        }
+        self.mark_dirty();
+        self.status_message = Some("Reordered layers".into());
+        cx.notify();
+    }
+
+    pub(crate) fn add_layer(&mut self, cx: &mut Context<Self>) {
+        if !self.has_graph() {
+            self.notify_error("Create or open a graph first", cx);
+            return;
+        }
+        self.push_undo();
+        let prev_name = self.active_figure().layer_name.clone();
+        let count = {
+            let fig = self.active_figure();
+            fig.layer_count.max(fig.panels.len() as u32).max(1)
+        };
+        let n = count + 1;
         let name = format!("Layer {n}");
         {
             let fig = self.active_figure_mut();
+            let mut panel = gm_bridge::FigurePanel::default();
+            panel.name = name.clone();
+            panel.x_label = fig.x_label.clone();
+            panel.y_label = fig.y_label.clone();
+            panel.x_range = fig.x_range;
+            panel.y_range = fig.y_range;
+            fig.panels.push(panel);
+            fig.layer_count = n;
             fig.layer_name = name.clone();
-            fig.layer_count = fig.layer_count.max(1) + 1;
         }
-        self.bridge_best_effort("graph.add_layer", json!({"name": name}));
+        if self.bridge.is_some() {
+            match self.rpc("graph.add_layer", json!({"name": name})) {
+                Ok(_) => {
+                    if self.refresh_snapshot_from_bridge(cx) {
+                        self.mark_dirty();
+                        self.status_message = Some(format!("Added {name}"));
+                        cx.notify();
+                        return;
+                    }
+                }
+                Err(err) => {
+                    let fig = self.active_figure_mut();
+                    if fig.panels.last().is_some_and(|p| p.name == name) {
+                        fig.panels.pop();
+                    }
+                    fig.layer_count = count;
+                    fig.layer_name = prev_name;
+                    self.sync_figures();
+                    self.notify_error(format!("Add layer failed: {err}"), cx);
+                    return;
+                }
+            }
+        }
         self.mark_dirty();
         self.status_message = Some(format!("Added {name}"));
         cx.notify();
@@ -2123,6 +2360,7 @@ impl GraphMatrixApp {
             "0C8C93", "D8524F", "6B5BE0", "F5B455", "4FA6D9", "C77DBA", "7AB87A", "8B95A7",
         ];
         let fig = self.active_figure_mut();
+        let layer_idx = fig.layer_count.max(fig.panels.len() as u32).max(1) - 1;
         let color = colors[fig.plots.len() % colors.len()].to_string();
         let symbol = if style.contains("symbol") { "o" } else { "" };
         fig.plots.push(Plot {
@@ -2142,7 +2380,7 @@ impl GraphMatrixApp {
             line_style: "solid".into(),
             hidden: false,
             fill: false,
-            panel: 0,
+            panel: layer_idx,
         });
         fig.legend.push(gm_bridge::LegendEntry {
             name: legend.clone(),
@@ -2157,23 +2395,34 @@ impl GraphMatrixApp {
             let pad = ((max - min) * 0.08).max(0.01);
             fig.y_range = [min - pad, max + pad];
         }
-        self.bridge_best_effort(
-            "graph.add_plot",
-            json!({
-                "sheet": sheet,
-                "x": x_name,
-                "y": y_name,
-                "legend": legend,
-                "x_label": x_name,
-                "y_label": y_name,
-                "style": style,
-                "color": color,
-                "symbol": symbol,
-                "line_width": 2.0,
-                "symbol_size": 7.0,
-                "line_style": "solid",
-            }),
-        );
+        if self.bridge.is_some() {
+            match self.rpc(
+                "graph.add_plot",
+                json!({
+                    "sheet": sheet,
+                    "x": x_name,
+                    "y": y_name,
+                    "legend": legend,
+                    "x_label": x_name,
+                    "y_label": y_name,
+                    "style": style,
+                    "color": color,
+                    "symbol": symbol,
+                    "line_width": 2.0,
+                    "symbol_size": 7.0,
+                    "line_style": "solid",
+                    "layer": layer_idx,
+                }),
+            ) {
+                Ok(_) => {
+                    self.refresh_snapshot_from_bridge(cx);
+                }
+                Err(err) => {
+                    self.notify_error(format!("Add plot failed: {err}"), cx);
+                    return;
+                }
+            }
+        }
         self.sync_figures();
         self.mark_dirty();
         self.workspace = Workspace::Figure;
@@ -2253,32 +2502,51 @@ impl GraphMatrixApp {
                 self.modal = None;
                 self.open_project_path_now(&path, cx);
             }
-            ConfirmAction::RemoveLayer => {
-                let count = self.active_figure().layer_count.max(1);
+            ConfirmAction::RemoveLayer(idx) => {
+                let fig = self.active_figure();
+                let count = fig.layer_count.max(fig.panels.len() as u32).max(1);
                 if count > 1 && self.has_graph() {
-                    let idx = count - 1;
-                    match self.rpc("graph.remove_layer", json!({"index": idx})) {
-                        Ok(_) => {
-                            let fig = self.active_figure_mut();
-                            fig.layer_count = count - 1;
-                            fig.layer_name = format!("Layer {}", fig.layer_count);
-                            self.sync_figures();
-                            self.mark_dirty();
-                            self.status_message = Some(format!("Removed layer {}", idx + 1));
-                        }
-                        Err(err) if self.bridge.is_some() => {
-                            self.notify_error(format!("Remove layer failed: {err}"), cx);
-                            self.modal = None;
-                            return;
-                        }
-                        Err(_) => {
-                            let fig = self.active_figure_mut();
-                            fig.layer_count = count - 1;
-                            fig.layer_name = format!("Layer {}", fig.layer_count);
-                            self.mark_dirty();
-                            self.status_message = Some(format!("Removed layer {}", idx + 1));
+                    let idx = idx.min(count as usize - 1);
+                    let mut removed = false;
+                    if self.bridge.is_some() {
+                        match self.rpc("graph.remove_layer", json!({"index": idx})) {
+                            Ok(_) => {
+                                if self.refresh_snapshot_from_bridge(cx) {
+                                    removed = true;
+                                }
+                            }
+                            Err(err) => {
+                                self.notify_error(format!("Remove layer failed: {err}"), cx);
+                                self.modal = None;
+                                return;
+                            }
                         }
                     }
+                    if !removed {
+                        let fig = self.active_figure_mut();
+                        if idx < fig.panels.len() {
+                            fig.panels.remove(idx);
+                        }
+                        fig.plots.retain(|p| p.panel as usize != idx);
+                        for plot in fig.plots.iter_mut() {
+                            if plot.panel as usize > idx {
+                                plot.panel -= 1;
+                            }
+                        }
+                        fig.layer_count = count - 1;
+                        fig.layer_name = fig
+                            .panels
+                            .last()
+                            .map(|p| p.name.clone())
+                            .filter(|p| !p.trim().is_empty())
+                            .unwrap_or_else(|| format!("Layer {}", fig.layer_count));
+                        let names: std::collections::HashSet<String> =
+                            fig.plots.iter().map(|p| p.legend.clone()).collect();
+                        fig.legend.retain(|entry| names.contains(&entry.name));
+                    }
+                    self.sync_figures();
+                    self.mark_dirty();
+                    self.status_message = Some(format!("Removed layer {}", idx + 1));
                 }
             }
         }
@@ -3319,23 +3587,28 @@ impl GraphMatrixApp {
         let layer_name = if self.active_figure().plots.is_empty() {
             None
         } else {
-            let current = self.active_figure().layer_name.clone();
-            let n = current
-                .rsplit(' ')
-                .next()
-                .and_then(|s| s.parse::<u32>().ok())
-                .unwrap_or(1)
-                + 1;
-            Some(format!("Layer {n}"))
+            let fig = self.active_figure();
+            let count = fig.layer_count.max(fig.panels.len() as u32).max(1);
+            Some(format!("Layer {}", count + 1))
         };
         let colors = [
             "0C8C93", "D8524F", "6B5BE0", "F5B455", "4FA6D9", "C77DBA", "7AB87A", "8B95A7",
         ];
-        {
+        let plot_panel = {
             let fig = self.active_figure_mut();
-            if let Some(name) = &layer_name {
+            let panel = if let Some(name) = &layer_name {
+                let count = fig.layer_count.max(fig.panels.len() as u32).max(1);
+                let mut new_panel = gm_bridge::FigurePanel::default();
+                new_panel.name = name.clone();
+                new_panel.x_label = x_name.clone();
+                new_panel.y_label = y_name.clone();
+                fig.panels.push(new_panel);
+                fig.layer_count = count + 1;
                 fig.layer_name = name.clone();
-            }
+                count
+            } else {
+                0
+            };
             let color = colors[fig.plots.len() % colors.len()].to_string();
             fig.plots.push(Plot {
                 name: curve_name.clone(),
@@ -3350,14 +3623,16 @@ line_width: 2.0,
                 line_style: "solid".into(),
                 hidden: false,
                 fill: false,
-                panel: 0,
+                panel,
             });
             fig.legend.push(gm_bridge::LegendEntry {
                 name: curve_name.clone(),
                 color,
                 symbol: false,
             });
-        }
+            panel
+        };
+        let _ = plot_panel;
         self.sync_figures();
         self.mark_dirty();
         let plot_color = self
@@ -3366,21 +3641,31 @@ line_width: 2.0,
             .last()
             .map(|p| p.color.clone())
             .unwrap_or_else(|| "0C8C93".into());
-        self.bridge_best_effort(
-            "analysis.plot_curve",
-            json!({
-                "sheet": format!("{target_book}/{target_sheet}"),
-                "x": x_name,
-                "y": y_name,
-                "legend": curve_name,
-                "x_label": x_name,
-                "y_label": y_name,
-                "layer_name": layer_name.unwrap_or_default(),
-                "style": "line",
-                "symbol": "",
-                "color": plot_color,
-            }),
-        );
+        if self.bridge.is_some() {
+            match self.rpc(
+                "analysis.plot_curve",
+                json!({
+                    "sheet": format!("{target_book}/{target_sheet}"),
+                    "x": x_name,
+                    "y": y_name,
+                    "legend": curve_name,
+                    "x_label": x_name,
+                    "y_label": y_name,
+                    "layer_name": layer_name.unwrap_or_default(),
+                    "style": "line",
+                    "symbol": "",
+                    "color": plot_color,
+                }),
+            ) {
+                Ok(_) => {
+                    self.refresh_snapshot_from_bridge(cx);
+                }
+                Err(err) => {
+                    self.notify_error(format!("Plot curve failed: {err}"), cx);
+                    return;
+                }
+            }
+        }
         self.workspace = Workspace::Figure;
         self.status_message = Some(format!("Plotted {curve_name} on active graph"));
         cx.notify();
@@ -3789,6 +4074,7 @@ impl GraphMatrixApp {
                 "plot_theme": self.prefs.plot_theme,
                 "show_readout": self.prefs.show_readout,
                 "legend_bg_opacity": self.prefs.legend_bg_opacity,
+                "ui_refresh_rate_hz": self.prefs.ui_refresh_rate_hz,
             },
             "act_names": [
                 "workspace:figure", "workspace:worksheet", "workspace:explorer", "workspace:analysis", "workspace:console", "workspace:timeline",
@@ -4275,5 +4561,38 @@ mod clipboard_tests {
             vec![vec!["a", "b,c"], vec!["1", "2"]]
         );
         assert_eq!(parse_clipboard_grid("one\ntwo"), vec![vec!["one"], vec!["two"]]);
+    }
+}
+
+pub(crate) fn plot_bridge_index_in(plots: &[gm_bridge::Plot], idx: usize) -> (usize, usize) {
+    let Some(plot) = plots.get(idx) else {
+        return (0, idx);
+    };
+    let layer = plot.panel as usize;
+    let within = plots
+        .iter()
+        .take(idx)
+        .filter(|p| p.panel as usize == layer)
+        .count();
+    (layer, within)
+}
+
+#[cfg(test)]
+mod layer_index_tests {
+    use super::plot_bridge_index_in;
+    use gm_bridge::Plot;
+
+    #[test]
+    fn maps_global_plot_index_to_layer_and_plot_index() {
+        let plots = vec![
+            Plot { panel: 0, ..Plot::default() },
+            Plot { panel: 1, ..Plot::default() },
+            Plot { panel: 0, ..Plot::default() },
+            Plot { panel: 1, ..Plot::default() },
+        ];
+        assert_eq!(plot_bridge_index_in(&plots, 0), (0, 0));
+        assert_eq!(plot_bridge_index_in(&plots, 1), (1, 0));
+        assert_eq!(plot_bridge_index_in(&plots, 2), (0, 1));
+        assert_eq!(plot_bridge_index_in(&plots, 3), (1, 1));
     }
 }

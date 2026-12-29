@@ -702,7 +702,6 @@ impl GraphMatrixApp {
     fn render_figure_inspector(&mut self, cx: &mut gpui::Context<Self>) -> Div {
         let th = self.theme();
         let fig = self.active_figure().clone();
-        let plot_count = fig.plots.len();
 
         let header = div()
             .h(px(42.0))
@@ -1147,149 +1146,205 @@ impl GraphMatrixApp {
             );
 
         // LAYERS & PLOTS section.
-        let mut layer_header = div()
-            .h(px(22.0))
-            .w_full()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(6.0))
-            .child(
-                div()
-                    .id("fig-layer-eye")
-                    .cursor_pointer()
-                    .on_click(on_ui(cx, "fig.layer_eye"))
-                    .child(icon("eye", 13.0, th.text_secondary())),
-            )
-            .child(one_line(
-                fig.layer_name.clone(),
-                11.5,
-                600.0,
-                th.text_primary(),
-            ))
-            .child(div().flex_1())
-            .child(badge(
-                format!("{plot_count} plots"),
-                BadgeTone::Neutral,
-                th,
-                20.0,
-            ))
-            .child(
-                div()
-                    .id("layer-add")
-                    .cursor_pointer()
-                    .on_click(on_ui(cx, "fig.add_layer"))
-                    .child(icon("plus", 14.0, th.text_secondary())),
-            )
-            .child(
-                div()
-                    .id("layer-more")
-                    .cursor_pointer()
-                    .on_click(on_ui(cx, "fig.remove_layer"))
-                    .child(icon("ellipsis", 14.0, th.text_tertiary())),
-            );
-        let _ = &mut layer_header;
-
-        let mut layers_fields = inspector_section_fields()
-            .child(layer_header)
-            .child(div().h(px(0.0)));
-        for (i, plot) in fig.plots.iter().enumerate() {
-            let color = rgb(parse_hex(&plot.color, 0x0C8C93));
-            let symbol_shape = gm_figure::marker_shape(&plot.symbol);
-            let mut glyph = div().relative().w(px(20.0)).h(px(14.0));
-            glyph = glyph.child(
-                div()
-                    .absolute()
-                    .left(px(0.0))
-                    .top(px(6.0))
-                    .w(px(18.0))
-                    .h(px(2.0))
-                    .bg(color),
-            );
-            if let Some(shape) = symbol_shape {
-                let fill = th.paper();
-                glyph = glyph.child(
-                    gpui::canvas(
-                        |_bounds, _window, _cx| (),
-                        move |bounds, _state, window, _cx| {
-                            gm_figure::paint_marker_in_bounds(bounds, shape, color, fill, 1.4, window);
-                        },
+        let layer_count = fig.layer_count.max(fig.panels.len() as u32).max(1);
+        let mut layers_fields = inspector_section_fields();
+        for layer_idx in (0..layer_count as usize).rev() {
+            let layer_plots: Vec<usize> = fig
+                .plots
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.panel as usize == layer_idx)
+                .map(|(i, _)| i)
+                .collect();
+            if layer_plots.is_empty() {
+                let row = div()
+                    .id(SharedString::from(format!("layer-empty-{}", layer_idx)))
+                    .h(px(26.0))
+                    .w_full()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(4.0))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("fig-layer-eye-{}", layer_idx)))
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, format!("fig.layer_eye:{}", layer_idx)))
+                            .child(icon("eye", 13.0, th.text_secondary())),
                     )
-                    .absolute()
-                    .left(px(3.0))
-                    .top(px(0.0))
-                    .w(px(14.0))
-                    .h(px(14.0)),
-                );
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("layer-drag-{}", layer_idx)))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
+                                    let y = event.position.y.to_f64() as f32 / gm_ui::ui_scale();
+                                    this.begin_layer_drag(layer_idx, y, cx);
+                                    cx.stop_propagation();
+                                }),
+                            )
+                            .on_click(cx.listener(|_, _: &gpui::ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                            }))
+                            .child(icon("move-vertical", 13.0, th.text_tertiary())),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("layer-delete-{}", layer_idx)))
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, format!("fig.remove_layer:{}", layer_idx)))
+                            .child(icon("trash-2", 13.0, th.text_tertiary())),
+                    );
+                layers_fields = layers_fields.child(row);
+                continue;
             }
-            let legend_display = edit_value(
-                self,
-                &EditTarget::PlotLegend(i),
-                plot.name.clone(),
-            );
-            let selected_plot = self.selected_plot == Some(i);
-            let mut row = div()
-                .id(SharedString::from(format!("plot-{}", i)))
-                .h(px(32.0))
-                .w_full()
-                .rounded(px(6.0))
-                .border_1()
-                .border_color(if selected_plot {
-                    th.accent_border()
-                } else {
-                    th.border_subtle()
-                })
-                .when(selected_plot, |d| d.bg(th.accent_soft()))
-                .bg(if selected_plot {
-                    th.accent_soft()
-                } else {
-                    th.bg_input()
-                })
-                .px(px(8.0))
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap(px(8.0))
-                .cursor_pointer()
-                .on_click(on_ui(cx, format!("fig.plot:{i}")))
-                .child(
+            let layer_hidden = layer_plots.iter().all(|&i| fig.plots[i].hidden);
+            for (pos, &i) in layer_plots.iter().enumerate() {
+                let plot = &fig.plots[i];
+                let color = rgb(parse_hex(&plot.color, 0x0C8C93));
+                let symbol_shape = gm_figure::marker_shape(&plot.symbol);
+                let mut glyph = div().relative().w(px(20.0)).h(px(14.0));
+                glyph = glyph.child(
                     div()
-                        .id(SharedString::from(format!("plot-color-{i}")))
-                        .cursor_pointer()
-                        .on_click(on_ui_at(cx, format!("fig.plot_color:{i}")))
-                        .child(glyph),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(0.0))
-                        .child(
-                            one_line(legend_display, 11.5, 600.0, th.text_primary())
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(6.0))
+                        .w(px(18.0))
+                        .h(px(2.0))
+                        .bg(color),
+                );
+                if let Some(shape) = symbol_shape {
+                    let fill = th.paper();
+                    glyph = glyph.child(
+                        gpui::canvas(
+                            |_bounds, _window, _cx| (),
+                            move |bounds, _state, window, _cx| {
+                                gm_figure::paint_marker_in_bounds(
+                                    bounds, shape, color, fill, 1.4, window,
+                                );
+                            },
+                        )
+                        .absolute()
+                        .left(px(3.0))
+                        .top(px(0.0))
+                        .w(px(14.0))
+                        .h(px(14.0)),
+                    );
+                }
+                let legend_display = edit_value(
+                    self,
+                    &EditTarget::PlotLegend(i),
+                    plot.name.clone(),
+                );
+                let selected_plot = self.selected_plot == Some(i);
+                let is_single_layer_plot = layer_plots.len() == 1;
+                let eye_id = if pos == 0 && is_single_layer_plot {
+                    format!("fig-layer-eye-{}", layer_idx)
+                } else {
+                    format!("plot-eye-{}", i)
+                };
+                let eye_action = if pos == 0 && is_single_layer_plot {
+                    format!("fig.layer_eye:{}", layer_idx)
+                } else {
+                    format!("fig.plot_toggle:{}", i)
+                };
+                let eye_hidden = if pos == 0 { layer_hidden } else { plot.hidden };
+                let (delete_id, delete_action) = if pos == 0 {
+                    (
+                        format!("layer-delete-{}", layer_idx),
+                        format!("fig.remove_layer:{}", layer_idx),
+                    )
+                } else {
+                    (
+                        format!("plot-delete-{}", i),
+                        format!("fig.plot_delete:{}", i),
+                    )
+                };
+                let row = div()
+                    .id(SharedString::from(format!("plot-{}", i)))
+                    .h(px(28.0))
+                    .w_full()
+                    .rounded(px(5.0))
+                    .border_1()
+                    .border_color(if selected_plot {
+                        th.accent_border()
+                    } else {
+                        th.border_subtle()
+                    })
+                    .bg(if selected_plot {
+                        th.accent_soft()
+                    } else {
+                        th.bg_input()
+                    })
+                    .px(px(6.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.0))
+                    .cursor_pointer()
+                    .on_click(on_ui(cx, format!("fig.plot:{}", i)))
+                    .child(
+                        div()
+                            .id(SharedString::from(eye_id))
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, eye_action))
+                            .child(icon(
+                                if eye_hidden { "eye-off" } else { "eye" },
+                                13.0,
+                                if eye_hidden {
+                                    th.text_muted()
+                                } else {
+                                    th.text_tertiary()
+                                },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("plot-color-{}", i)))
+                            .cursor_pointer()
+                            .on_click(on_ui_at(cx, format!("fig.plot_color:{}", i)))
+                            .child(glyph),
+                    )
+                    .child(
+                        div().flex_1().min_w(px(0.0)).child(
+                            one_line(legend_display, 11.5, 500.0, th.text_primary())
                                 .whitespace_nowrap()
                                 .overflow_hidden(),
+                        ),
+                    )
+                    .when(pos == 0, |d| {
+                        let drag_y = layer_idx;
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("layer-drag-{}", layer_idx)))
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
+                                        let y = event.position.y.to_f64() as f32
+                                            / gm_ui::ui_scale();
+                                        this.begin_layer_drag(drag_y, y, cx);
+                                        cx.stop_propagation();
+                                    }),
+                                )
+                                .on_click(cx.listener(|_, _: &gpui::ClickEvent, _, cx| {
+                                    cx.stop_propagation();
+                                }))
+                                .child(icon("move-vertical", 13.0, th.text_tertiary())),
                         )
-                        .child(one_line(plot.style.clone(), 9.0, 400.0, th.text_tertiary())),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("plot-eye-{i}")))
-                        .cursor_pointer()
-                        .on_click(on_ui(cx, format!("fig.plot_toggle:{i}")))
-                        .child(icon(
-                            if plot.hidden { "eye-off" } else { "eye" },
-                            13.0,
-                            if plot.hidden {
-                                th.text_muted()
-                            } else {
-                                th.text_tertiary()
-                            },
-                        )),
-                );
-            let _ = &mut row;
-            layers_fields = layers_fields.child(row);
+                    })
+                    .child(
+                        div()
+                            .id(SharedString::from(delete_id))
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, delete_action))
+                            .child(icon("trash-2", 13.0, th.text_tertiary())),
+                    );
+                layers_fields = layers_fields.child(row);
+            }
         }
         layers_fields = layers_fields.child(
             div()

@@ -11,7 +11,7 @@ use gm_ui::{FONT_MONO, FONT_SANS, Theme};
 
 use crate::layout::{
     FigureLayout, PanelLayout, Rect, figure_font_name, figure_style, line_style_dashes,
-    sample_series, uses_panels,
+    uses_panels,
 };
 use crate::marker::{
     MarkerShape, marker_is_solid, marker_polygon, marker_segments, marker_shape,
@@ -416,45 +416,36 @@ fn paint_plot(
                 );
             }
 
-            // Data markers: one species per visible plot, sampled at readable x.
-            let x_span = (fig.x_range[1] - fig.x_range[0]).max(1e-9);
-            let step = if x_span <= 24.0 {
-                1.0
-            } else if x_span <= 60.0 {
-                2.0
-            } else {
-                5.0
-            };
-            let start = (fig.x_range[0] / step).ceil() * step;
+            // Data markers: one per data point; thin only very long series.
+            // shortcut: series over 600 points are strided, keep all points if exact export is needed.
             for plot_spec in fig.plots.iter().filter(|p| !p.hidden) {
                 let Some(shape) = marker_shape(&plot_spec.symbol) else {
                     continue;
                 };
                 let color = rgb(hex(&plot_spec.color, 0xD8524F));
                 let fill = rgb(style.paper_bg);
-                let mut value = start;
-                let mut count = 0;
-                while value <= fig.x_range[1] + 1e-9 && count < 80 {
-                    if let Some(y) = sample_series(&plot_spec.points, value) {
-                        if y >= fig.y_range[0] && y <= fig.y_range[1] {
-                            let (px_x, px_y) = layout.map(value, y);
-                            let radius = (plot_spec.symbol_size.clamp(1.0, 80.0) as f32
-                                * 0.46
-                                * z)
-                                .max(1.2 * z);
-                            paint_marker_at(
-                                window,
-                                point_at(origin, px_x, px_y),
-                                px(radius),
-                                shape,
-                                color,
-                                fill,
-                                px((1.0 * z).max(0.6)),
-                            );
-                        }
+                let stride = (plot_spec.points.len() / 600).max(1);
+                for p in plot_spec.points.iter().step_by(stride) {
+                    let (x, y) = (p[0], p[1]);
+                    if x < fig.x_range[0]
+                        || x > fig.x_range[1]
+                        || y < fig.y_range[0]
+                        || y > fig.y_range[1]
+                    {
+                        continue;
                     }
-                    value += step;
-                    count += 1;
+                    let (px_x, px_y) = layout.map(x, y);
+                    let radius = (plot_spec.symbol_size.clamp(1.0, 80.0) as f32 * 0.46 * z)
+                        .max(1.2 * z);
+                    paint_marker_at(
+                        window,
+                        point_at(origin, px_x, px_y),
+                        px(radius),
+                        shape,
+                        color,
+                        fill,
+                        px((1.0 * z).max(0.6)),
+                    );
                 }
             }
 
@@ -588,10 +579,11 @@ fn paint_plot(
     };
     if fig.show_x_axis {
         if fig.show_minor_ticks {
+            let minors = fig.x_minor_tick_count.clamp(1, 12) as usize;
             for pair in layout.x_ticks.windows(2) {
                 let (a, b) = (pair[0].0, pair[1].0);
-                for k in 1..5 {
-                    let value = a + (b - a) * k as f64 / 5.0;
+                for k in 1..=minors {
+                    let value = a + (b - a) * k as f64 / (minors + 1) as f64;
                     let x = layout.map_x(value);
                     let (y0, y1) = x_tick(2.5 * z);
                     stroke_line(window, origin, (x, y0), (x, y1), 0.8 * z, minor);
@@ -606,10 +598,11 @@ fn paint_plot(
     }
     if fig.show_y_axis {
         if fig.show_minor_ticks {
+            let minors = fig.y_minor_tick_count.clamp(1, 12) as usize;
             for pair in layout.y_ticks.windows(2) {
                 let (a, b) = (pair[0].0, pair[1].0);
-                for k in 1..5 {
-                    let value = a + (b - a) * k as f64 / 5.0;
+                for k in 1..=minors {
+                    let value = a + (b - a) * k as f64 / (minors + 1) as f64;
                     let y = layout.map_y(value);
                     let (x0, x1) = y_tick(2.5 * z);
                     stroke_line(window, origin, (x0, y), (x1, y), 0.8 * z, minor);

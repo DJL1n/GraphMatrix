@@ -625,7 +625,7 @@ pub enum ConfirmAction {
     ClearRecent,
     NewProject,
     OpenPath(String),
-    RemoveLayer,
+    RemoveLayer(usize),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -641,6 +641,7 @@ pub struct Preferences {
     pub plot_theme: String,
     pub show_readout: bool,
     pub legend_bg_opacity: f64,
+    pub ui_refresh_rate_hz: u32,
     pub color_slots: Vec<String>,
 }
 
@@ -657,6 +658,8 @@ impl Default for Preferences {
             plot_theme: "Precision Instrument".into(),
             show_readout: false,
             legend_bg_opacity: 0.8,
+            // 0 follows the display's native refresh rate.
+            ui_refresh_rate_hz: 0,
             color_slots: vec![String::new(); 10],
         }
     }
@@ -677,6 +680,13 @@ pub struct AppOptions {
     pub pan: Option<(f32, f32)>,
     pub page_zoom: Option<f32>,
     pub page_pan: Option<(f32, f32)>,
+}
+
+#[derive(Clone, Debug)]
+pub struct LayerDragState {
+    pub from: usize,
+    pub start_y: f32,
+    pub target: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -779,6 +789,7 @@ pub struct GraphMatrixApp {
     pub row_anchor: Option<u32>,
     pub legend_drag: Option<((f32, f32), (f64, f64))>,
     pub opacity_drag: bool,
+    pub layer_drag: Option<LayerDragState>,
     pub linear_limits: HashMap<(String, u8), [f64; 2]>,
     pub text_input: gpui::Entity<gm_ui::TextInputState>,
     _input_subscription: gpui::Subscription,
@@ -956,6 +967,7 @@ impl GraphMatrixApp {
             });
         let export_format = options.format.unwrap_or(0).min(5);
         let prefs = crate::actions::load_preferences();
+        gpui::set_target_frame_rate(prefs.ui_refresh_rate_hz);
         let default_show_readout = prefs.show_readout;
         let shortcut_overrides = crate::actions::load_shortcut_overrides();
         let timeline_selected = snapshot.timeline.selected.number.to_string();
@@ -1033,6 +1045,7 @@ impl GraphMatrixApp {
             row_anchor: None,
             legend_drag: None,
             opacity_drag: false,
+            layer_drag: None,
             linear_limits: HashMap::new(),
             text_input,
             _input_subscription: input_subscription,
@@ -2163,10 +2176,14 @@ impl Render for GraphMatrixApp {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_key_up(cx.listener(Self::handle_key_up))
+            .on_mouse_move(cx.listener(|this, event, _window, cx| {
+                this.layer_drag_move(event, cx);
+            }))
             .on_mouse_up(
                 gpui::MouseButton::Left,
-                cx.listener(|this, _: &gpui::MouseUpEvent, _window, _cx| {
+                cx.listener(|this, _: &gpui::MouseUpEvent, _window, cx| {
                     this.opacity_drag = false;
+                    this.finish_layer_drag(cx);
                 }),
             )
             .child(self.render_menu_bar(cx))

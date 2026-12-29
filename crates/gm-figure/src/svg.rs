@@ -3,7 +3,7 @@
 use gm_bridge::Figure;
 
 use crate::layout::{
-    FigureLayout, PanelLayout, Rect, figure_style, line_style_dashes, sample_series,
+    FigureLayout, PanelLayout, Rect, figure_style, line_style_dashes,
     uses_panels,
 };
 use crate::marker::{marker_is_solid, marker_polygon, marker_segments, marker_shape};
@@ -243,38 +243,31 @@ fn write_panel_svg(
         draw_line(first, out);
     }
 
-    let x_span = (fig.x_range[1] - fig.x_range[0]).max(1e-9);
-    let step = if x_span <= 24.0 {
-        1.0
-    } else if x_span <= 60.0 {
-        2.0
-    } else {
-        5.0
-    };
-    let start = (fig.x_range[0] / step).ceil() * step;
+    // shortcut: series over 600 points are strided, keep all points if exact export is needed.
     for plot_spec in fig.plots.iter().filter(|p| !p.hidden) {
         let color = u32::from_str_radix(plot_spec.color.trim_start_matches('#'), 16)
             .unwrap_or(0xD8524F);
         let radius = (plot_spec.symbol_size.clamp(1.0, 80.0) as f32) * 0.46;
-        let mut value = start;
-        let mut count = 0;
-        while value <= fig.x_range[1] + 1e-9 && count < 80 {
-            if let Some(y) = sample_series(&plot_spec.points, value) {
-                if y >= fig.y_range[0] && y <= fig.y_range[1] {
-                    let (px, py) = layout.map(value, y);
-                    marker_svg(
-                        out,
-                        &plot_spec.symbol,
-                        px,
-                        py,
-                        radius,
-                        color,
-                        style.paper_bg,
-                    );
-                }
+        let stride = (plot_spec.points.len() / 600).max(1);
+        for p in plot_spec.points.iter().step_by(stride) {
+            let (x, y) = (p[0], p[1]);
+            if x < fig.x_range[0]
+                || x > fig.x_range[1]
+                || y < fig.y_range[0]
+                || y > fig.y_range[1]
+            {
+                continue;
             }
-            value += step;
-            count += 1;
+            let (px, py) = layout.map(x, y);
+            marker_svg(
+                out,
+                &plot_spec.symbol,
+                px,
+                py,
+                radius,
+                color,
+                style.paper_bg,
+            );
         }
     }
 
@@ -373,10 +366,13 @@ fn write_panel_svg(
     };
     if fig.show_x_axis {
         if fig.show_minor_ticks {
+            let minors = fig.x_minor_tick_count.clamp(1, 12) as usize;
             for pair in layout.x_ticks.windows(2) {
                 let (a, b) = (pair[0].0, pair[1].0);
-                for k in 1..5 {
-                    let x = layout.map_x(a + (b - a) * k as f64 / 5.0);
+                for k in 1..=minors {
+                    let x = layout.map_x(
+                        a + (b - a) * k as f64 / (minors + 1) as f64,
+                    );
                     let (y0, y1) = x_span(2.5);
                     out.push_str(&format!(
                         r##"<line x1="{x:.2}" y1="{y0:.2}" x2="{x:.2}" y2="{y1:.2}" stroke="{minor}" stroke-opacity="0.55" stroke-width="0.8"/>"##
@@ -394,10 +390,13 @@ fn write_panel_svg(
     }
     if fig.show_y_axis {
         if fig.show_minor_ticks {
+            let minors = fig.y_minor_tick_count.clamp(1, 12) as usize;
             for pair in layout.y_ticks.windows(2) {
                 let (a, b) = (pair[0].0, pair[1].0);
-                for k in 1..5 {
-                    let y = layout.map_y(a + (b - a) * k as f64 / 5.0);
+                for k in 1..=minors {
+                    let y = layout.map_y(
+                        a + (b - a) * k as f64 / (minors + 1) as f64,
+                    );
                     let (x0, x1) = y_span(2.5);
                     out.push_str(&format!(
                         r##"<line x1="{x0:.2}" y1="{y:.2}" x2="{x1:.2}" y2="{y:.2}" stroke="{minor}" stroke-opacity="0.55" stroke-width="0.8"/>"##
@@ -684,4 +683,65 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
 
     out.push_str("</svg>");
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_with_symbol_draws_marker_for_every_data_point() {
+        let mut fig = gm_bridge::demo_snapshot().figure;
+        fig.graph_type = "simple".into();
+        fig.show_legend = false;
+        fig.x_range = [1.0, 6.0];
+        fig.y_range = [0.0, 100.0];
+        fig.plots = vec![gm_bridge::Plot {
+            name: "SE_total_dB".into(),
+            style_kind: "line+symbol".into(),
+            symbol: "o".into(),
+            color: "112233".into(),
+            points: (0..201)
+                .map(|i| {
+                    let x = 1.0 + 5.0 * i as f64 / 200.0;
+                    [x, x * 10.0]
+                })
+                .collect(),
+            ..gm_bridge::Plot::default()
+        }];
+        let svg = figure_svg(&fig, &SvgOptions::default());
+        let markers = svg
+            .matches(r##"stroke="#112233" stroke-width="1.0" stroke-linejoin="round""##)
+            .count();
+        assert_eq!(markers, 201);
+    }
+}
+
+#[cfg(test)]
+mod minor_tick_tests {
+    use super::*;
+
+    #[test]
+    fn minor_tick_count_changes_rendered_minor_ticks() {
+        let mut fig = gm_bridge::demo_snapshot().figure;
+        fig.graph_type = "simple".into();
+        fig.show_legend = false;
+        fig.show_minor_ticks = true;
+        fig.x_tick_count = 3;
+        fig.y_tick_count = 3;
+        fig.x_range = [0.0, 10.0];
+        fig.y_range = [0.0, 10.0];
+        fig.x_minor_tick_count = 4;
+        fig.y_minor_tick_count = 4;
+        let four = figure_svg(&fig, &SvgOptions::default())
+            .matches("stroke-width=\"0.8\"")
+            .count();
+        fig.x_minor_tick_count = 1;
+        fig.y_minor_tick_count = 1;
+        let one = figure_svg(&fig, &SvgOptions::default())
+            .matches("stroke-width=\"0.8\"")
+            .count();
+        assert_eq!(four, 16);
+        assert_eq!(one, 4);
+    }
 }

@@ -150,6 +150,10 @@ fn default_axis_width() -> f64 {
     1.4
 }
 
+fn default_minor_tick_count() -> u32 {
+    4
+}
+
 fn default_layer_count() -> u32 {
     1
 }
@@ -230,6 +234,10 @@ pub struct Figure {
     pub x_tick_count: u32,
     #[serde(default)]
     pub y_tick_count: u32,
+    #[serde(default = "default_minor_tick_count")]
+    pub x_minor_tick_count: u32,
+    #[serde(default = "default_minor_tick_count")]
+    pub y_minor_tick_count: u32,
     #[serde(default)]
     pub show_minor_ticks: bool,
     #[serde(default = "default_true")]

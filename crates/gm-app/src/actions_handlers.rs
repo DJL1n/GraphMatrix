@@ -611,12 +611,34 @@ impl GraphMatrixApp {
             if let Ok(idx) = rest.parse::<usize>() {
                 if let Some(Modal::Preferences(p)) = self.modal.as_mut() {
                     if let Some(field) = p.fields.get_mut(idx) {
-                        let options = ["classic-dark", "classic-light", "dark", "light"];
+                        let options: [&str; 4] = match field.label.as_str() {
+                            "UI refresh rate (Hz)" => ["Native", "30", "60", "90"],
+                            _ => ["classic-dark", "classic-light", "dark", "light"],
+                        };
                         let cur = options.iter().position(|o| *o == field.value).unwrap_or(0);
                         field.value = options[(cur + 1) % options.len()].to_string();
                     }
                 }
             }
+            return;
+        }
+        if let Some(rest) = id.strip_prefix("prefs.pick:") {
+            let mut parts = rest.splitn(2, ':');
+            if let (Some(idx), Some(opt)) = (parts.next(), parts.next()) {
+                if let (Ok(idx), Ok(opt_idx)) = (idx.parse::<usize>(), opt.parse::<usize>()) {
+                    if let Some(Modal::Preferences(p)) = self.modal.as_mut() {
+                        if let Some(field) = p.fields.get_mut(idx) {
+                            if field.label == "UI refresh rate (Hz)" {
+                                let options = ["Native", "30", "60", "90"];
+                                if let Some(value) = options.get(opt_idx) {
+                                    field.value = (*value).to_string();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            cx.notify();
             return;
         }
         match id {
@@ -1933,6 +1955,7 @@ impl GraphMatrixApp {
         }
         if let Some(rest) = id.strip_prefix("fig.plot_fill:") {
             if let Ok(idx) = rest.parse::<usize>() {
+                let (layer, within) = self.plot_bridge_index(idx);
                 let mut fill = false;
                 if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
                     plot.fill = !plot.fill;
@@ -1940,7 +1963,7 @@ impl GraphMatrixApp {
                 }
                 self.bridge_best_effort(
                     "graph.update_plot",
-                    json!({"index": idx, "fill": fill}),
+                    json!({"layer": layer, "index": within, "fill": fill}),
                 );
                 self.mark_dirty();
                 self.status_message = Some(format!(
@@ -1951,8 +1974,18 @@ impl GraphMatrixApp {
             cx.notify();
             return;
         }
+        if let Some(rest) = id.strip_prefix("fig.plot_delete:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                self.selected_plot = Some(idx);
+                self.selected_annotation = false;
+                self.delete_selection(cx);
+            }
+            cx.notify();
+            return;
+        }
         if let Some(rest) = id.strip_prefix("fig.plot_toggle:") {
             if let Ok(idx) = rest.parse::<usize>() {
+                let (layer, within) = self.plot_bridge_index(idx);
                 let mut hidden = false;
                 if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
                     plot.hidden = !plot.hidden;
@@ -1960,7 +1993,7 @@ impl GraphMatrixApp {
                 }
                 self.bridge_best_effort(
                     "graph.update_plot",
-                    json!({"index": idx, "hidden": hidden}),
+                    json!({"layer": layer, "index": within, "hidden": hidden}),
                 );
                 self.mark_dirty();
                 self.status_message = Some(format!(
@@ -1980,22 +2013,48 @@ impl GraphMatrixApp {
             }
             return;
         }
-        if id == "fig.layer_eye" {
-            let any_visible = self.active_figure().plots.iter().any(|p| !p.hidden);
-            let count = self.active_figure().plots.len();
-            for plot in self.active_figure_mut().plots.iter_mut() {
-                plot.hidden = any_visible;
+        if id == "fig.layer_eye" || id.starts_with("fig.layer_eye:") {
+            let layer_idx = id
+                .strip_prefix("fig.layer_eye:")
+                .and_then(|s| s.parse::<usize>().ok());
+            let plot_indices: Vec<usize> = self
+                .active_figure()
+                .plots
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| layer_idx.is_none_or(|li| p.panel as usize == li))
+                .map(|(i, _)| i)
+                .collect();
+            let any_visible = plot_indices
+                .iter()
+                .any(|&i| !self.active_figure().plots[i].hidden);
+            for &i in &plot_indices {
+                self.active_figure_mut().plots[i].hidden = any_visible;
             }
-            for idx in 0..count {
+            for &i in &plot_indices {
+                let (layer, within) = {
+                    let fig = self.active_figure();
+                    let li = fig.plots[i].panel as usize;
+                    let within = fig
+                        .plots
+                        .iter()
+                        .take(i)
+                        .filter(|p| p.panel as usize == li)
+                        .count();
+                    (li, within)
+                };
                 self.bridge_best_effort(
                     "graph.update_plot",
-                    json!({"index": idx, "hidden": any_visible}),
+                    json!({"layer": layer, "index": within, "hidden": any_visible}),
                 );
             }
             self.mark_dirty();
+            let layer_name = layer_idx
+                .and_then(|li| self.active_figure().panels.get(li).map(|p| p.name.clone()))
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| self.active_figure().layer_name.clone());
             self.status_message = Some(format!(
-                "Layer {} {}",
-                self.active_figure().layer_name,
+                "Layer {layer_name} {}",
                 if any_visible { "hidden" } else { "shown" }
             ));
             cx.notify();
@@ -2157,9 +2216,24 @@ impl GraphMatrixApp {
             self.add_layer(cx);
             return;
         }
-        if id == "fig.remove_layer" {
+        if let Some(rest) = id.strip_prefix("fig.move_layer:") {
+            let mut parts = rest.splitn(2, ':');
+            if let (Some(from), Some(to)) = (parts.next(), parts.next()) {
+                if let (Ok(from), Ok(to)) = (from.parse::<usize>(), to.parse::<usize>()) {
+                    self.move_layer(from, to, cx);
+                }
+            }
+            cx.notify();
+            return;
+        }
+        if id == "fig.remove_layer" || id.starts_with("fig.remove_layer:") {
             let fig = self.active_figure();
-            let count = fig.layer_count.max(1);
+            let count = fig.layer_count.max(fig.panels.len() as u32).max(1);
+            let requested = id
+                .strip_prefix("fig.remove_layer:")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(count as usize - 1);
+            let idx = requested.min(count as usize - 1);
             if count <= 1 {
                 self.modal = Some(Modal::Info(InfoModal {
                     title: "Layer actions".into(),
@@ -2170,9 +2244,9 @@ impl GraphMatrixApp {
                 }));
             } else {
                 self.modal = Some(Modal::Confirm(crate::ConfirmModal {
-                    title: format!("Remove {}", fig.layer_name),
-                    message: format!("Remove layer “{}” from this graph?", fig.layer_name),
-                    action: crate::ConfirmAction::RemoveLayer,
+                    title: "Remove layer".into(),
+                    message: "Remove this layer and its plots from the graph?".into(),
+                    action: crate::ConfirmAction::RemoveLayer(idx),
                 }));
             }
             cx.notify();
@@ -3009,6 +3083,7 @@ impl GraphMatrixApp {
     pub(crate) fn apply_color(&mut self, target: &ColorTarget, hex: &str) {
         match target {
             ColorTarget::Plot(idx) => {
+                let (layer, within) = self.plot_bridge_index(*idx);
                 if let Some(plot) = self.active_figure_mut().plots.get_mut(*idx) {
                     plot.color = hex.to_string();
                 }
@@ -3017,7 +3092,7 @@ impl GraphMatrixApp {
                 }
                 self.bridge_best_effort(
                     "graph.update_plot",
-                    json!({"index": idx, "color": hex}),
+                    json!({"layer": layer, "index": within, "color": hex}),
                 );
             }
             ColorTarget::Annotation => {
@@ -3147,12 +3222,13 @@ impl GraphMatrixApp {
                 format!("Line + symbols · {n} pts")
             };
         }
+        let (layer, within) = self.plot_bridge_index(idx);
         if let Some(entry) = self.active_figure_mut().legend.get_mut(idx) {
             entry.symbol = !token.is_empty();
         }
         self.bridge_best_effort(
             "graph.update_plot",
-            json!({"index": idx, "symbol": token}),
+            json!({"layer": layer, "index": within, "symbol": token}),
         );
         self.mark_dirty();
         self.status_message = Some(format!(
@@ -3169,12 +3245,13 @@ impl GraphMatrixApp {
         else {
             return;
         };
+        let (layer, within) = self.plot_bridge_index(idx);
         if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
             plot.line_style = token.to_string();
         }
         self.bridge_best_effort(
             "graph.update_plot",
-            json!({"index": idx, "line_style": token}),
+            json!({"layer": layer, "index": within, "line_style": token}),
         );
         self.mark_dirty();
         self.status_message = Some(format!("Line style → {label}"));
@@ -3322,6 +3399,35 @@ impl GraphMatrixApp {
                 self.bridge_best_effort("graph.apply", json!({"fields": {key: value}}));
                 self.mark_dirty();
             }
+            "quick.minor_ticks_down" | "quick.minor_ticks_up" => {
+                let is_x = matches!(target, crate::QuickTarget::XTicks);
+                let delta: i32 = if action == "quick.minor_ticks_up" { 1 } else { -1 };
+                let base = {
+                    let fig = self.active_figure();
+                    if is_x {
+                        fig.x_minor_tick_count.clamp(1, 12)
+                    } else {
+                        fig.y_minor_tick_count.clamp(1, 12)
+                    }
+                };
+                let value = (base as i32 + delta).clamp(1, 12) as u32;
+                let key = if is_x {
+                    "x_minor_tick_count"
+                } else {
+                    "y_minor_tick_count"
+                };
+                {
+                    let fig = self.active_figure_mut();
+                    if is_x {
+                        fig.x_minor_tick_count = value;
+                    } else {
+                        fig.y_minor_tick_count = value;
+                    }
+                }
+                self.bridge_best_effort("graph.apply", json!({"fields": {key: value}}));
+                self.mark_dirty();
+                self.status_message = Some(format!("Minor ticks → {value}"));
+            }
             "quick.ticks_down" | "quick.ticks_up" => {
                 let is_x = matches!(target, crate::QuickTarget::XTicks);
                 let delta: i32 = if action == "quick.ticks_up" { 1 } else { -1 };
@@ -3368,6 +3474,7 @@ impl GraphMatrixApp {
             }
             "quick.series_size_down" | "quick.series_size_up" => {
                 if let crate::QuickTarget::PlotSeries(idx) = target {
+                    let (layer, within) = self.plot_bridge_index(idx);
                     let delta = if action == "quick.series_size_up" { 1.0 } else { -1.0 };
                     let Some(value) = self
                         .active_figure_mut()
@@ -3382,7 +3489,7 @@ impl GraphMatrixApp {
                     };
                     self.bridge_best_effort(
                         "graph.update_plot",
-                        json!({"index": idx, "symbol_size": value}),
+                        json!({"layer": layer, "index": within, "symbol_size": value}),
                     );
                     self.mark_dirty();
                     self.status_message = Some(format!("Marker size → {value:.1}"));
@@ -3390,6 +3497,7 @@ impl GraphMatrixApp {
             }
             "quick.series_width_down" | "quick.series_width_up" => {
                 if let crate::QuickTarget::PlotSeries(idx) = target {
+                    let (layer, within) = self.plot_bridge_index(idx);
                     let delta = if action == "quick.series_width_up" { 0.5 } else { -0.5 };
                     let Some(value) = self
                         .active_figure_mut()
@@ -3404,7 +3512,7 @@ impl GraphMatrixApp {
                     };
                     self.bridge_best_effort(
                         "graph.update_plot",
-                        json!({"index": idx, "line_width": value}),
+                        json!({"layer": layer, "index": within, "line_width": value}),
                     );
                     self.mark_dirty();
                     self.status_message = Some(format!("Line width → {value:.1}"));
@@ -3412,6 +3520,7 @@ impl GraphMatrixApp {
             }
             "quick.series_toggle" => {
                 if let crate::QuickTarget::PlotSeries(idx) = target {
+                    let (layer, within) = self.plot_bridge_index(idx);
                     let mut hidden = false;
                     if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
                         plot.hidden = !plot.hidden;
@@ -3419,13 +3528,14 @@ impl GraphMatrixApp {
                     }
                     self.bridge_best_effort(
                         "graph.update_plot",
-                        json!({"index": idx, "hidden": hidden}),
+                        json!({"layer": layer, "index": within, "hidden": hidden}),
                     );
                     self.mark_dirty();
                 }
             }
             "quick.series_fill" => {
                 if let crate::QuickTarget::PlotSeries(idx) = target {
+                    let (layer, within) = self.plot_bridge_index(idx);
                     let mut fill = false;
                     if let Some(plot) = self.active_figure_mut().plots.get_mut(idx) {
                         plot.fill = !plot.fill;
@@ -3433,7 +3543,7 @@ impl GraphMatrixApp {
                     }
                     self.bridge_best_effort(
                         "graph.update_plot",
-                        json!({"index": idx, "fill": fill}),
+                        json!({"layer": layer, "index": within, "fill": fill}),
                     );
                     self.mark_dirty();
                 }

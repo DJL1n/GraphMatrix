@@ -87,6 +87,8 @@ pub fn empty_snapshot() -> AppSnapshot {
         subtitle_size: 0.0,
         x_tick_count: 0,
         y_tick_count: 0,
+        x_minor_tick_count: 4,
+        y_minor_tick_count: 4,
         show_minor_ticks: true,
         show_x_axis: true,
         show_y_axis: true,

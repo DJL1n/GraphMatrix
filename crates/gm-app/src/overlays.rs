@@ -1889,7 +1889,62 @@ impl GraphMatrixApp {
                     }
                     let active = p.active_toggle.is_none() && i == p.active_field;
                     let label = field.label.clone();
-                    if label == "Canvas theme" {
+                    if label == "UI refresh rate (Hz)" {
+                        let options = ["Native", "30", "60", "90"];
+                        let mut choices = div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(4.0));
+                        for (opt_idx, option) in options.iter().enumerate() {
+                            let selected = field.value == *option;
+                            choices = choices.child(
+                                div()
+                                    .id(SharedString::from(format!("prefs-refresh-{opt_idx}")))
+                                    .h(px(26.0))
+                                    .flex_1()
+                                    .rounded(px(6.0))
+                                    .border_1()
+                                    .border_color(if selected {
+                                        th.accent_border()
+                                    } else {
+                                        th.border_subtle()
+                                    })
+                                    .bg(if selected {
+                                        th.accent_soft()
+                                    } else {
+                                        th.bg_input()
+                                    })
+                                    .cursor_pointer()
+                                    .on_click(on_ui(cx, format!("prefs.pick:{i}:{opt_idx}")))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(11.0))
+                                    .text_color(if selected {
+                                        th.accent_text()
+                                    } else {
+                                        th.text_primary()
+                                    })
+                                    .child(*option),
+                            );
+                        }
+                        fields = fields.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .font_family(FONT_SANS)
+                                        .text_size(px(10.5))
+                                        .text_color(th.text_secondary())
+                                        .child(label),
+                                )
+                                .child(choices),
+                        );
+                    } else if label == "Canvas theme" {
                         fields = fields.child(
                             div()
                                 .flex()
@@ -2339,6 +2394,7 @@ impl GraphMatrixApp {
                         "Major ticks",
                         qs_step_control(
                             cx,
+                            "major-ticks",
                             count as f32,
                             "quick.ticks_down",
                             "quick.ticks_up",
@@ -2346,14 +2402,49 @@ impl GraphMatrixApp {
                         ),
                         th,
                     ))
-                    .child(qs_toggle_row(
-                        cx,
-                        "quick-minor-ticks",
-                        "Minor ticks",
-                        fig.show_minor_ticks,
-                        "quick.toggle_minor",
-                        th,
-                    ))
+                    .child(
+                        div()
+                            .h(px(30.0))
+                            .px(px(10.0))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(11.0))
+                                    .text_color(th.text_secondary())
+                                    .child("Minor ticks"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(qs_step_control(
+                                        cx,
+                                        "minor-ticks",
+                                        if is_x {
+                                            fig.x_minor_tick_count.clamp(1, 12) as f32
+                                        } else {
+                                            fig.y_minor_tick_count.clamp(1, 12) as f32
+                                        },
+                                        "quick.minor_ticks_down",
+                                        "quick.minor_ticks_up",
+                                        th,
+                                    ))
+                                    .child(
+                                        div()
+                                            .id("quick-minor-toggle")
+                                            .cursor_pointer()
+                                            .on_click(on_ui(cx, "quick.toggle_minor"))
+                                            .child(toggle(fig.show_minor_ticks, th)),
+                                    ),
+                            ),
+                    )
                     .child(qs_toggle_row(
                         cx,
                         "quick-plot-grid",
@@ -3568,6 +3659,7 @@ fn qs_toggle_row(
 
 fn qs_step_control(
     cx: &mut gpui::Context<GraphMatrixApp>,
+    id: &str,
     value: f32,
     down_action: &str,
     up_action: &str,
@@ -3580,7 +3672,7 @@ fn qs_step_control(
         .gap(px(4.0))
         .child(qs_button(
             cx,
-            "step-down",
+            &format!("{id}-down"),
             "−",
             down_action,
             false,
@@ -3596,7 +3688,14 @@ fn qs_step_control(
                 .text_color(th.text_primary())
                 .child(format!("{:.0}", value)),
         )
-        .child(qs_button(cx, "step-up", "+", up_action, false, th))
+        .child(qs_button(
+            cx,
+            &format!("{id}-up"),
+            "+",
+            up_action,
+            false,
+            th,
+        ))
 }
 
 fn qs_float_control(
