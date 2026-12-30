@@ -256,6 +256,13 @@ class GraphMatrixAPI:
 
     # -- data ----------------------------------------------------------------
     def import_data(self, path: str, *, book_name: str | None = None) -> Workbook:
+        from ..io.origin_io import ORIGIN_EXTENSIONS, import_origin_into
+
+        if Path(path).suffix.lower() in ORIGIN_EXTENSIONS:
+            books, _graphs = import_origin_into(
+                self.project, self.commands, path, book_name=book_name
+            )
+            return books[0] if books else Workbook(Path(path).stem)
         book = import_file(path)
         if book_name:
             book.name = self.project.unique_name(book_name)

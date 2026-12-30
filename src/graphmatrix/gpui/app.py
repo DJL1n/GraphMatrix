@@ -71,6 +71,10 @@ from graphmatrix.core.io.importer import (
     import_file,
     supported_extensions,
 )
+from graphmatrix.core.io.origin_io import (
+    ORIGIN_EXTENSIONS,
+    origin_import_commands,
+)
 from graphmatrix.core.journals import journal_names
 from graphmatrix.core.live import DELIMITERS, LiveFileSource
 from graphmatrix.core.model import (
@@ -550,6 +554,40 @@ class GraphMatrixGPUIApp(App):
         if not 0 <= plot_index < len(layer.plots):
             return None
         return layer.plots[plot_index]
+
+    def _inspector_plot_spec(self) -> PlotSpec | None:
+        """The selected plot, or the first plot of the current panel."""
+        graph = self.state.active_graph
+        if graph is None:
+            return None
+        spec = self._selected_plot_spec()
+        if spec is not None:
+            return spec
+        layer = self._selected_layer() or graph.first_layer
+        return layer.plots[0] if layer is not None and layer.plots else None
+
+    def _apply_plot_style(self, value: str) -> bool:
+        graph = self.state.active_graph
+        if graph is None:
+            return False
+        try:
+            parsed = PlotStyle(str(value)).value
+        except ValueError:
+            self._set_status(f"Unknown plot style {value!r}.")
+            return True
+        spec = self._inspector_plot_spec()
+        if spec is None:
+            self._set_status("Add a plot before choosing a plot style.")
+            return True
+        if PlotStyle(spec.style).value != parsed:
+            self._push(
+                SetAttributesCommand(spec, "Edit Plot Style", style=parsed),
+                worksheet=False,
+            )
+        if self.open_dialog == "graph_type":
+            self._dialog_version += 1
+        self._set_status(f"Plot type: {parsed}")
+        return True
 
     def _selected_column_index(self) -> int | None:
         view = self._worksheet_view
@@ -2245,6 +2283,11 @@ class GraphMatrixGPUIApp(App):
         if action == "graph.type":
             self._open_dialog("graph_type")
             return True
+        if action.startswith("graph.style:"):
+            return self._apply_plot_style(action.split(":", 1)[1])
+        if action == "graph.style":
+            self._open_dialog("graph_type")
+            return True
         if action.startswith("graph.journal:"):
             name = action.split(":", 1)[1]
             return self._apply_journal(name)
@@ -3120,7 +3163,13 @@ class GraphMatrixGPUIApp(App):
         layer = self._selected_layer() or (
             graph.first_layer if graph is not None else None
         )
-        spec = self._selected_plot_spec()
+        spec = self._selected_plot_spec() or (
+            layer.plots[0] if layer is not None and layer.plots else None
+        )
+        if action == "ui.set_plot_style":
+            return True, self._apply_plot_style(str(value or ""))
+        if action.startswith("ui.set_plot_style:"):
+            return True, self._apply_plot_style(action.split(":", 1)[1])
 
         if action == "ui.set_graph_title" and graph is not None:
             text = str(value or "")
@@ -5176,6 +5225,16 @@ class GraphMatrixGPUIApp(App):
         first_book: Workbook | None = None
         for path in paths:
             try:
+                if Path(path).suffix.lower() in ORIGIN_EXTENSIONS:
+                    built, books, _graphs = origin_import_commands(
+                        self.state.project, path
+                    )
+                    commands.extend(built)
+                    for book in books:
+                        self.provenance.record_import(path, book.name)
+                    if first_book is None and books:
+                        first_book = books[0]
+                    continue
                 kwargs = dict(options or {}) if len(paths) == 1 else {}
                 book = import_file(path, **kwargs)
                 book.name = self.state.project.unique_name(book.name)

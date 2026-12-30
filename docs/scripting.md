@@ -156,7 +156,7 @@ from graphmatrix.core.io.importer import register_importer
 register_importer([".xy"], my_reader)  # my_reader(path) -> Worksheet
 ```
 
-Built-in extensions: `.csv`, `.tsv`, `.txt`, `.dat`, `.xlsx`, `.xlsm`,
+Built-in extensions: `.csv`, `.tsv`, `.txt`, `.dat`, `.xlsx`, `.xlsm`, `.opj`, `.opju`,
 `.parquet`, `.h5`, `.hdf5`, `.nc`. Legacy `.xls` returns a message asking for
 `.xlsx`. Importers also support encoding choice, delimiter/header/skip-row
 options for text files, `Name (units)` headers, duplicate header uniquifying,

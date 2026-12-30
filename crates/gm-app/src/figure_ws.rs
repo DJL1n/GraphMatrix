@@ -795,6 +795,21 @@ impl GraphMatrixApp {
             );
 
         // FIGURE section.
+        let plot_index = self
+            .selected_plot
+            .filter(|i| *i < fig.plots.len())
+            .unwrap_or(0);
+        let plot_style_text = if fig.plots.is_empty() {
+            "No plot".to_string()
+        } else {
+            fig.plots
+                .get(plot_index)
+                .map(|p| {
+                    crate::actions::plot_style_label(crate::actions::plot_kind_for_plot(p))
+                        .to_string()
+                })
+                .unwrap_or_else(|| "No plot".to_string())
+        };
         let title_focus = editing(self, &EditTarget::FigureTitle);
         let subtitle_focus = editing(self, &EditTarget::FigureSubtitle);
         let figure_fields = inspector_section_fields()
@@ -876,6 +891,15 @@ impl GraphMatrixApp {
                 "Type",
                 div()
                     .id("fig-type")
+                    .cursor_pointer()
+                    .on_click(on(cx, Act::OpenPlotStylePicker))
+                    .child(select_box(plot_style_text, th)),
+                th,
+            ))
+            .child(field_row(
+                "Layout",
+                div()
+                    .id("fig-layout")
                     .cursor_pointer()
                     .on_click(on(cx, Act::OpenGraphTypePicker))
                     .child(select_box(

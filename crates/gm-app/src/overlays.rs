@@ -335,6 +335,16 @@ impl GraphMatrixApp {
             ))
             .child(menu_item(
                 cx,
+                "m-plot-style",
+                "Plot style",
+                Some("chart-spline"),
+                None,
+                false,
+                th,
+                Act::OpenPlotStylePicker,
+            ))
+            .child(menu_item(
+                cx,
                 "m-journal",
                 "Journal preset",
                 Some("book-open"),
@@ -508,6 +518,69 @@ impl GraphMatrixApp {
                 .hover(move |s| s.bg(th.bg_hover()))
                 .on_click(on(cx, Act::GraphType(i)))
                 .child(graph_glyph(i, active, th))
+                .child(
+                    div()
+                        .flex_1()
+                        .font_family(FONT_SANS)
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight(if active { 600.0 } else { 500.0 }))
+                        .text_color(if active {
+                            th.accent_text()
+                        } else {
+                            th.text_primary()
+                        })
+                        .child(*label),
+                );
+            if active {
+                row = row
+                    .bg(th.accent_soft())
+                    .border_1()
+                    .border_color(th.accent_border())
+                    .child(icon("check", 13.0, th.accent_text()));
+            }
+            list = list.child(row);
+        }
+        list = list.child(
+            div()
+                .h(px(26.0))
+                .px(px(8.0))
+                .flex()
+                .items_center()
+                .child(micro_small("PLOT STYLE", th.text_tertiary())),
+        );
+        let fig = self.active_figure();
+        let selected_idx = self
+            .selected_plot
+            .filter(|i| *i < fig.plots.len())
+            .unwrap_or(0);
+        let current_style = fig
+            .plots
+            .get(selected_idx)
+            .map(crate::actions::plot_kind_for_plot)
+            .unwrap_or("");
+        for (i, label) in crate::actions::PLOT_STYLE_LABELS.iter().enumerate() {
+            let active = crate::actions::PLOT_STYLE_IDS
+                .get(i)
+                .copied()
+                .is_some_and(|id| id == current_style);
+            let mut row = div()
+                .id(SharedString::from(format!("pstyle-{}", i)))
+                .h(px(32.0))
+                .w_full()
+                .px(px(8.0))
+                .rounded(px(6.0))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(10.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(th.bg_hover()))
+                .on_click(on(cx, Act::PlotStyle(i)))
+                .child(icon(
+                    "chart-spline",
+                    13.0,
+                    if active { th.accent_text() } else { th.text_tertiary() },
+                ))
                 .child(
                     div()
                         .flex_1()

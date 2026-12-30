@@ -179,7 +179,7 @@ Reports and dialogs include text summaries; provenance records analysis entries.
 
 | Direction | Formats |
 | --- | --- |
-| Import workbooks/sheets | `.csv`, `.tsv`, `.txt`, `.dat`, `.xlsx`, `.xlsm`, `.parquet`, `.h5`, `.hdf5`, `.nc`; custom formats through `register_importer` |
+| Import workbooks/sheets | `.csv`, `.tsv`, `.txt`, `.dat`, `.xlsx`, `.xlsm`, `.parquet`, `.h5`, `.hdf5`, `.nc`, `.opj`, `.opju`, `.ogw`, `.ogg`, `.ogm` (and Unicode/window variants); custom formats through `register_importer` |
 | Export worksheets | CSV |
 | Export graphs | PDF, SVG, EPS, PNG, TIF/TIFF, JPG/JPEG |
 | Project files | `.rsproj` (zip with `project.json` and `arrays/*.npy`); backup `.rsproj.bak`; autosave `.rsproj.autosave` |

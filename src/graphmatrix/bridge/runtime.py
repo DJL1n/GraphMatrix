@@ -5074,9 +5074,40 @@ class BridgeRuntime:
 
     # -- import / export -----------------------------------------------------
     def import_preview(self, params: dict[str, Any]) -> dict[str, Any]:
+        from graphmatrix.core.io.origin_io import ORIGIN_EXTENSIONS, read_origin
+
         path = Path(str(params.get("path", ""))).expanduser()
         if not path.is_file():
             raise BridgeError(f"import file not found: {path}")
+        if path.suffix.lower() in ORIGIN_EXTENSIONS:
+            result = read_origin(path)
+            if not result.workbooks or not result.workbooks[0].sheets:
+                return {
+                    "path": str(path),
+                    "columns": [],
+                    "rows": 0,
+                    "preview": [],
+                    "graphs": len(result.graphs),
+                    "revision": self.revision,
+                }
+            sheet = result.workbooks[0].sheets[0]
+            columns = sheet.column_names[:12]
+            preview_rows = []
+            for row in range(min(sheet.num_rows, int(params.get("limit", 12)))):
+                preview_rows.append(
+                    [
+                        self._format_cell(col.get(row))
+                        for col in sheet.columns[: len(columns)]
+                    ]
+                )
+            return {
+                "path": str(path),
+                "columns": columns,
+                "rows": sheet.num_rows,
+                "preview": preview_rows,
+                "graphs": len(result.graphs),
+                "revision": self.revision,
+            }
         delimiter = "," if path.suffix.lower() == ".csv" else "\t"
         with path.open(newline="", encoding="utf-8-sig") as handle:
             reader = csv.reader(handle, delimiter=delimiter)
@@ -5097,9 +5128,40 @@ class BridgeRuntime:
         }
 
     def import_run(self, params: dict[str, Any]) -> dict[str, Any]:
+        from graphmatrix.core.io.origin_io import (
+            ORIGIN_EXTENSIONS,
+            import_origin_into,
+        )
         from graphmatrix.core.model import ColumnType
 
         path = Path(str(params.get("path", ""))).expanduser()
+        if path.suffix.lower() in ORIGIN_EXTENSIONS:
+            project = self.state.project
+            if not project.graphs and len(project.workbooks) == 1:
+                candidate = project.workbooks[0]
+                if candidate.name == "Book1" and len(candidate.sheets) == 1:
+                    default_sheet = candidate.sheets[0]
+                    if (
+                        default_sheet.name == "Sheet1"
+                        and default_sheet.column_names == ["X", "Y"]
+                        and not any(col.has_values for col in default_sheet.columns)
+                    ):
+                        project.remove_workbook(candidate)
+            books, graphs = import_origin_into(self.state.project, None, path)
+            book = books[0] if books else None
+            sheet = book.sheets[0] if book is not None and book.sheets else None
+            if book is not None and sheet is not None:
+                self.state.active_sheet = f"{book.name}/{sheet.name}"
+            self.state.dirty = True
+            return {
+                "revision": self._bump(),
+                "book": book.name if book is not None else "",
+                "sheet": sheet.name if sheet is not None else "",
+                "rows": sheet.num_rows if sheet is not None else 0,
+                "columns": sheet.num_columns if sheet is not None else 0,
+                "workbooks": len(books),
+                "graphs": len(graphs),
+            }
         preview = self.import_preview({"path": str(path)})
         delimiter = "," if path.suffix.lower() == ".csv" else "\t"
         with path.open(newline="", encoding="utf-8-sig") as handle:

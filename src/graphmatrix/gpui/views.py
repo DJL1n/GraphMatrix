@@ -418,6 +418,21 @@ class DesktopViews:
             )
             for gtype in GRAPH_TYPES
         )
+        selected_spec = app._inspector_plot_spec()
+        plot_style_items = tuple(
+            self._mi(
+                f"graph.style:{style}",
+                label,
+                shortcut=False,
+                checkbox=True,
+                checked=bool(
+                    selected_spec is not None
+                    and PlotStyle(selected_spec.style).value == style
+                ),
+                disabled=selected_spec is None,
+            )
+            for style, label in PLOT_STYLE_OPTIONS
+        )
         journal_items = tuple(
             self._mi(
                 f"graph.journal:{name}",
@@ -512,6 +527,9 @@ class DesktopViews:
         graph_items = (
             self._mi(
                 "graph.type", "Graph Type", shortcut=False, children=graph_type_items
+            ),
+            self._mi(
+                "graph.style", "Plot Style", shortcut=False, children=plot_style_items
             ),
             self._mi(
                 "graph.journal",
@@ -1538,11 +1556,31 @@ class DesktopViews:
         plot_theme_value = str(getattr(graph, "plot_theme", "") or "")
         journal_value = str(getattr(graph, "journal_preset", "") or "Default")
 
+        selected_spec = app._inspector_plot_spec()
+        style_value = (
+            PlotStyle(selected_spec.style).value if selected_spec is not None else ""
+        )
+        type_options = (
+            list(PLOT_STYLE_OPTIONS)
+            if selected_spec is not None
+            else [("", "No plot"), *PLOT_STYLE_OPTIONS]
+        )
         figure_fields: list[Any] = [
             _ti("figure-title", "Title", graph.title, "ui.set_graph_title"),
             _sel(
                 "figure-type",
                 "Type",
+                style_value,
+                type_options,
+                "ui.set_plot_style",
+                help=(
+                    "Plot style of the selected series "
+                    "(the first series when none is selected)."
+                ),
+            ),
+            _sel(
+                "figure-layout",
+                "Layout",
                 str(graph.graph_type),
                 [
                     (gtype.value, GRAPH_TYPE_LABELS[gtype.value])
@@ -6309,6 +6347,8 @@ class DesktopViews:
         app = self.app
         graph = app.state.active_graph
         current = graph.graph_type if graph else GraphType.SIMPLE.value
+        spec = app._inspector_plot_spec()
+        current_style = PlotStyle(spec.style).value if spec is not None else ""
         cards = [
             ui.selectable_card(
                 GRAPH_TYPE_LABELS[gtype.value],
@@ -6320,10 +6360,27 @@ class DesktopViews:
             )
             for gtype in GRAPH_TYPES
         ]
+        style_cards = [
+            ui.selectable_card(
+                label,
+                description=f"Switch the selected series to {label.lower()}.",
+                selected=bool(spec is not None and current_style == style),
+                disabled=spec is None,
+                id=f"dlg-{name}-style-{style.replace(' ', '-')}",
+                action=f"ui.set_plot_style:{style}",
+            )
+            for style, label in PLOT_STYLE_OPTIONS
+        ]
+        content = [
+            ui.text("Panel layout", tone="secondary"),
+            _grid(cards, columns=2),
+            ui.text("Plot style (selected series)", tone="secondary"),
+            _grid(style_cards, columns=2),
+        ]
         return self._dialog_shell(
             name,
             "Graph Type",
-            [_grid(cards, columns=2)],
+            content,
             [self._dialog_button(name, "Close", "dialog.cancel")],
             size="md",
         )

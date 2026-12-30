@@ -363,6 +363,12 @@ impl GraphMatrixApp {
                 }
                 self.open_menu = None;
             }
+            Act::PlotStyle(idx) => {
+                if let Some(id) = crate::actions::PLOT_STYLE_IDS.get(idx) {
+                    self.apply_plot_style_to_selected(id, cx);
+                }
+                self.open_menu = None;
+            }
             Act::ToggleLegend => {
                 if !self.has_graph() { self.notify_error("Create or open a graph first", cx); return; }
                 self.push_undo();
@@ -611,7 +617,7 @@ impl GraphMatrixApp {
                     lines: vec![
                         "GraphMatrix is a scientific data analysis and graphing GUI.".into(),
                         "Workspaces: Figure, Worksheet, Explorer, Analysis, Console, Timeline.".into(),
-                        "Import CSV/TSV/Excel data via File → Import data.".into(),
+                        "Import CSV/TSV/Excel or Origin project data via File → Import data.".into(),
                         "Analysis tools produce result tables you can add as columns or plot.".into(),
                         "The embedded Python console exposes the GraphMatrixAPI (api, np).".into(),
                         "See docs/USAGE.md and docs/RUST_GPUI.md in the repository.".into(),
@@ -801,17 +807,22 @@ impl GraphMatrixApp {
                     "Letter · 216 × 279 mm",
                 ],
             ),
-            Act::OpenGraphTypePicker => self.open_picker(
-                "Graph type",
-                PickerAction::GraphType,
-                &[
+            Act::OpenGraphTypePicker => {
+                let mut options: Vec<&str> = vec![
                     "Simple panel",
                     "Stack (vertical)",
                     "Stacked line",
                     "Double Y (2Y)",
                     "X-Twin",
                     "Grid (m × n)",
-                ],
+                ];
+                options.extend_from_slice(&crate::actions::PLOT_STYLE_LABELS);
+                self.open_picker("Graph type / plot style", PickerAction::GraphType, &options);
+            }
+            Act::OpenPlotStylePicker => self.open_picker(
+                "Plot style",
+                PickerAction::PlotStyle,
+                &crate::actions::PLOT_STYLE_LABELS,
             ),
             Act::OpenPalettePicker => self.open_picker(
                 "Series palette",
@@ -1053,12 +1064,73 @@ impl GraphMatrixApp {
         cx.notify();
     }
 
+    pub(crate) fn apply_plot_style_to_selected(
+        &mut self,
+        style_id: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let style = crate::actions::plot_style_id(style_id).to_string();
+        let plot_count = self.active_figure().plots.len();
+        if plot_count == 0 {
+            self.notify_error("Add a plot before choosing a plot style", cx);
+            return;
+        }
+        let idx = self.selected_plot.filter(|i| *i < plot_count).unwrap_or(0);
+        self.push_undo();
+        let symbol = {
+            let plot = &mut self.active_figure_mut().plots[idx];
+            plot.style_kind = style.clone();
+            let pts = plot.points.len();
+            plot.style = format!(
+                "{} · {} pts",
+                crate::actions::plot_style_label(&style),
+                pts
+            );
+            if matches!(
+                style.as_str(),
+                "scatter" | "line+symbol" | "errorbar" | "color-mapped scatter" | "3d scatter"
+            ) && plot.symbol.trim().is_empty()
+            {
+                plot.symbol = "o".into();
+            }
+            if matches!(
+                style.as_str(),
+                "line" | "bar" | "area" | "step" | "heatmap" | "contour" | "3d surface"
+            ) {
+                plot.symbol.clear();
+            }
+            plot.symbol.clone()
+        };
+        let (layer, within) = plot_bridge_index_in(&self.active_figure().plots, idx);
+        self.bridge_best_effort(
+            "graph.update_plot",
+            json!({"layer": layer, "index": within, "style": style, "symbol": symbol}),
+        );
+        self.selected_plot = Some(idx);
+        self.mark_dirty();
+        self.status_message = Some(format!(
+            "Plot style → {}",
+            crate::actions::plot_style_label(&style)
+        ));
+    }
+
     pub(crate) fn open_picker(&mut self, title: &str, action: PickerAction, options: &[&str]) {
         let current_value = match action {
             PickerAction::JournalPreset => self.active_figure().journal.clone(),
             PickerAction::PlotTheme => self.prefs.plot_theme.clone(),
             PickerAction::FigurePaper => self.active_figure().paper_label.clone(),
             PickerAction::GraphType => self.active_figure().graph_type.clone(),
+            PickerAction::PlotStyle => {
+                let fig = self.active_figure();
+                let idx = self
+                    .selected_plot
+                    .filter(|i| *i < fig.plots.len())
+                    .unwrap_or(0);
+                fig.plots
+                    .get(idx)
+                    .map(|p| crate::actions::plot_kind_for_plot(p).to_string())
+                    .unwrap_or_default()
+            }
             PickerAction::Branch => self.snapshot.timeline.branch.clone(),
             _ => String::new(),
         };
@@ -1068,6 +1140,9 @@ impl GraphMatrixApp {
             .position(|o| {
                 if action == PickerAction::GraphType {
                     crate::actions::graph_type_id(o) == crate::actions::graph_type_id(&current_value)
+                } else if action == PickerAction::PlotStyle {
+                    crate::actions::plot_style_id(o)
+                        == crate::actions::plot_style_id(&current_value)
                 } else {
                     o == &current_value || o.contains(&current_value)
                 }
@@ -1095,6 +1170,7 @@ impl GraphMatrixApp {
                 | PickerAction::PlotTheme
                 | PickerAction::FigurePaper
                 | PickerAction::GraphType
+                | PickerAction::PlotStyle
         ) && !self.has_graph()
         {
             self.notify_error("Create or open a graph first", cx);
@@ -1243,12 +1319,25 @@ impl GraphMatrixApp {
                 self.status_message = Some(format!("Paper → {choice}"));
             }
             PickerAction::GraphType => {
-                self.push_undo();
-                let id = crate::actions::graph_type_id(&choice).to_string();
-                self.active_figure_mut().graph_type = id.clone();
-                self.bridge_best_effort("graph.apply", json!({"fields": {"graph_type": id}}));
-                self.mark_dirty();
-                self.status_message = Some(format!("Graph type → {}", crate::actions::graph_type_label(&id)));
+                if let Some(index) = crate::actions::PLOT_STYLE_LABELS
+                    .iter()
+                    .position(|label| *label == choice)
+                {
+                    if let Some(id) = crate::actions::PLOT_STYLE_IDS.get(index) {
+                        self.apply_plot_style_to_selected(id, cx);
+                    }
+                } else {
+                    self.push_undo();
+                    let id = crate::actions::graph_type_id(&choice).to_string();
+                    self.active_figure_mut().graph_type = id.clone();
+                    self.bridge_best_effort("graph.apply", json!({"fields": {"graph_type": id}}));
+                    self.mark_dirty();
+                    self.status_message = Some(format!("Graph type → {}", crate::actions::graph_type_label(&id)));
+                }
+            }
+            PickerAction::PlotStyle => {
+                let id = crate::actions::plot_style_id(&choice).to_string();
+                self.apply_plot_style_to_selected(&id, cx);
             }
             PickerAction::Branch => {
                 if self.snapshot.timeline.branch != choice {
@@ -2762,7 +2851,20 @@ impl GraphMatrixApp {
                     },
                     gm_bridge::PropertyRow {
                         label: "Graph type".into(),
-                        value: fig.graph_type.clone(),
+                        value: crate::actions::graph_type_label(&fig.graph_type).to_string(),
+                        mono: false,
+                    },
+                    gm_bridge::PropertyRow {
+                        label: "Plot style".into(),
+                        value: fig
+                            .plots
+                            .get(
+                                self.selected_plot
+                                    .filter(|i| *i < fig.plots.len())
+                                    .unwrap_or(0),
+                            )
+                            .map(|p| crate::actions::plot_style_label(crate::actions::plot_kind_for_plot(p)).to_string())
+                            .unwrap_or_else(|| "No plot".into()),
                         mono: false,
                     },
                     gm_bridge::PropertyRow {
@@ -4484,6 +4586,7 @@ fn parse_act_name(name: &str, params: &Value) -> Option<Act> {
             ));
         }
         "graph_type" => return Some(Act::GraphType(arg_usize("index").unwrap_or(0))),
+        "plot_style" => return Some(Act::PlotStyle(arg_usize("index").unwrap_or(0))),
         "export_format" => return Some(Act::SetExportFormat(arg_usize("index").unwrap_or(0))),
         "set_theme" => return Some(Act::SetTheme(arg_str("name").eq_ignore_ascii_case("light"))),
         "analysis_tool" | "analysis_method" => {
@@ -4571,6 +4674,7 @@ fn parse_act_name(name: &str, params: &Value) -> Option<Act> {
         "open_theme_picker" => Some(Act::OpenThemePicker),
         "open_paper_picker" => Some(Act::OpenPaperPicker),
         "open_graph_type_picker" => Some(Act::OpenGraphTypePicker),
+        "open_plot_style_picker" => Some(Act::OpenPlotStylePicker),
         "open_palette_picker" => Some(Act::OpenPalettePicker),
         "show_results_log" => Some(Act::ShowResultsLog),
         "show_digitize" => Some(Act::ShowDigitize),

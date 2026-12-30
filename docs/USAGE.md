@@ -29,7 +29,7 @@ are asked first.
 
 ### 1. Get data in
 
-- **File → Import Data…** (Ctrl+I): CSV/TSV/TXT/DAT, Excel (.xlsx), Parquet, HDF5/NetCDF.
+- **File → Import Data…** (Ctrl+I): CSV/TSV/TXT/DAT, Excel (.xlsx), Parquet, HDF5/NetCDF, and Origin projects (.opj/.opju and Origin window files).
   Text files open an **import preview** where the encoding, delimiter, header row and
   skipped preamble rows can be corrected before the data enters the project.
 - **Drag and drop** data files (or a `.rsproj`) onto the window.

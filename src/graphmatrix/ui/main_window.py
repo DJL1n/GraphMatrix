@@ -72,7 +72,13 @@ from graphmatrix.core.instance import (
 from graphmatrix.core.instance import (
     unregister as unregister_instance,
 )
-from graphmatrix.core.io import export_delimited, import_file, supported_extensions
+from graphmatrix.core.io import (
+    ORIGIN_EXTENSIONS,
+    export_delimited,
+    import_file,
+    origin_import_commands,
+    supported_extensions,
+)
 from graphmatrix.core.io.export import export_graph
 from graphmatrix.core.journals import journal_names
 from graphmatrix.core.model import (
@@ -392,7 +398,9 @@ class WelcomePanel(QWidget):
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
         self.import_button = QPushButton("Import Data…")
-        self.import_button.setToolTip("Import a CSV, Excel, Parquet or HDF5 file")
+        self.import_button.setToolTip(
+            "Import CSV, Excel, Parquet, HDF5 or Origin project files"
+        )
         self.sample_button = QPushButton("Add Sample Data")
         self.sample_button.setToolTip("Fill the first worksheet with a sine curve")
         self.graph_button = QPushButton("Add Graph")
@@ -1208,9 +1216,22 @@ class MainWindow(QMainWindow):
         failures: list[tuple[str, str]] = []
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         self.statusBar().showMessage(f"Importing {len(paths)} file(s)…", 0)
+        taken = {b.name for b in self.project.workbooks} | {
+            g.name for g in self.project.graphs
+        }
         try:
             for path in paths:
                 try:
+                    if Path(path).suffix.lower() in ORIGIN_EXTENSIONS:
+                        built, books, _graphs = origin_import_commands(
+                            self.project, path, taken=taken
+                        )
+                        commands.extend(built)
+                        for book in books:
+                            self.provenance.record_import(path, book.name)
+                        if first_book is None and books:
+                            first_book = books[0]
+                        continue
                     kwargs = options if (options and len(paths) == 1) else {}
                     book = import_file(path, **kwargs)
                 except Exception as exc:  # noqa: BLE001
@@ -1221,6 +1242,7 @@ class MainWindow(QMainWindow):
                         )
                     continue
                 book.name = self.project.unique_name(book.name)
+                taken.add(book.name)
                 commands.append(AddWorkbookCommand(self.project, book))
                 self.provenance.record_import(path, book.name)
                 if first_book is None:

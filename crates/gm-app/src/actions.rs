@@ -233,6 +233,92 @@ pub(crate) fn graph_type_label(id: &str) -> &'static str {
     }
 }
 
+pub(crate) const PLOT_STYLE_IDS: [&str; 12] = [
+    "line",
+    "scatter",
+    "line+symbol",
+    "bar",
+    "area",
+    "step",
+    "errorbar",
+    "color-mapped scatter",
+    "heatmap",
+    "contour",
+    "3d scatter",
+    "3d surface",
+];
+
+pub(crate) const PLOT_STYLE_LABELS: [&str; 12] = [
+    "Line",
+    "Scatter",
+    "Line + symbols",
+    "Bar",
+    "Area",
+    "Step",
+    "Errorbar",
+    "Color-mapped scatter",
+    "Heatmap",
+    "Contour",
+    "3D scatter",
+    "3D surface",
+];
+
+pub(crate) fn plot_style_id(label: &str) -> &'static str {
+    let lower = label.trim().to_lowercase();
+    if lower.contains("3d") && lower.contains("surface") {
+        "3d surface"
+    } else if lower.contains("3d") && lower.contains("scatter") {
+        "3d scatter"
+    } else if lower.contains("color") && lower.contains("scatter") {
+        "color-mapped scatter"
+    } else if lower.contains("heatmap") {
+        "heatmap"
+    } else if lower.contains("contour") {
+        "contour"
+    } else if lower.contains("error") {
+        "errorbar"
+    } else if lower.contains("step") {
+        "step"
+    } else if lower.contains("area") {
+        "area"
+    } else if lower.contains("bar") {
+        "bar"
+    } else if lower.contains("scatter") {
+        "scatter"
+    } else if lower.contains("symbol") {
+        "line+symbol"
+    } else {
+        "line"
+    }
+}
+
+pub(crate) fn plot_style_label(kind: &str) -> &'static str {
+    match plot_style_id(kind) {
+        "scatter" => "Scatter",
+        "line+symbol" => "Line + symbols",
+        "bar" => "Bar",
+        "area" => "Area",
+        "step" => "Step",
+        "errorbar" => "Errorbar",
+        "color-mapped scatter" => "Color-mapped scatter",
+        "heatmap" => "Heatmap",
+        "contour" => "Contour",
+        "3d scatter" => "3D scatter",
+        "3d surface" => "3D surface",
+        _ => "Line",
+    }
+}
+
+pub(crate) fn plot_kind_for_plot(plot: &gm_bridge::Plot) -> &'static str {
+    if !plot.style_kind.trim().is_empty() {
+        plot_style_id(&plot.style_kind)
+    } else if !plot.symbol.trim().is_empty() {
+        "line+symbol"
+    } else {
+        "line"
+    }
+}
+
 pub(crate) fn load_preferences() -> crate::Preferences {
     let mut prefs: crate::Preferences = preferences_store_path()
         .and_then(|path| std::fs::read_to_string(path).ok())

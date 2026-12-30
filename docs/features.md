@@ -42,6 +42,10 @@ live in the [usage guide](USAGE.md), the exhaustive lookup tables live in the
 - Import Excel (`.xlsx`, `.xlsm`), Parquet, HDF5, and NetCDF (`.h5`, `.hdf5`,
   `.nc`) when the corresponding modules are installed. Legacy `.xls` shows a
   clear message to save as `.xlsx`.
+- Import Origin/OriginPro projects (`.opj`, `.opju`, `.ogw`, `.oggu`, `.ogg`,
+  `.ogm`, `.ogmu`) directly: every workbook, worksheet, column
+  label/unit/designation and Origin graph is converted into GraphMatrix data
+  and plottable graphs.
 - Text import detects delimiters and headers, falls back to Latin-1 when UTF-8
   fails, removes duplicate header names, tolerates ragged rows, turns missing or
   non-numeric fields into gaps/NaN, rejects binary and empty files, and supports

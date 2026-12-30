@@ -6,6 +6,7 @@
 - ``.xlsx``/``.xlsm`` → Excel
 - ``.parquet`` → Parquet
 - ``.h5``/``.hdf5``/``.nc`` → HDF5/NetCDF-4 (best effort)
+- ``.opj``/``.opju``/``.ogw``/``.ogg``/``.ogm`` → OriginLab projects
 
 Register additional handlers with ``register_importer`` (plugins use this).
 """
@@ -36,17 +37,20 @@ def register_importer(extensions, reader: _Reader) -> None:
 
 
 def supported_extensions() -> list[str]:
+    _ensure_ready()
     return sorted(set(_SHEET_READERS) | set(_BOOK_READERS))
 
 
 def _register_builtins() -> None:
-    from . import delimited, excel_io, parquet_io
+    from . import delimited, excel_io, origin_io, parquet_io
 
     register_importer([".csv", ".tsv", ".txt", ".dat"], delimited.read_sheet)
     _SHEET_READERS[".parquet"] = parquet_io.read_sheet
     _BOOK_READERS[".xlsx"] = excel_io.read_workbook
     _BOOK_READERS[".xlsm"] = excel_io.read_workbook
     register_importer([".h5", ".hdf5", ".nc"], _read_hdf5)
+    for extension in origin_io.ORIGIN_EXTENSIONS:
+        _BOOK_READERS[extension] = origin_io.read_workbook
 
 
 def _read_hdf5(path: Path) -> Worksheet:
