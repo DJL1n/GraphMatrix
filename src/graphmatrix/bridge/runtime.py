@@ -1275,6 +1275,7 @@ class BridgeRuntime:
                         ),
                         "hidden": bool(getattr(spec, "hidden", False)),
                         "fill": bool(getattr(spec, "fill", False)),
+                        "fill_opacity": float(getattr(spec, "fill_opacity", 0.15)),
                         "panel": panel_index,
                         "points": [
                             [float(x), float(y)]
@@ -2844,6 +2845,11 @@ class BridgeRuntime:
                 fields["line_style"] = style_name
         if "fill" in params:
             fields["fill"] = bool(params.get("fill"))
+        if "fill_opacity" in params:
+            with contextlib.suppress(TypeError, ValueError):
+                fields["fill_opacity"] = max(
+                    0.0, min(1.0, float(params["fill_opacity"]))
+                )
         if "hidden" in params:
             fields["hidden"] = bool(params.get("hidden"))
         graph = self.state.active_graph
@@ -2888,6 +2894,8 @@ class BridgeRuntime:
                     plots[index]["line_style"] = fields["line_style"]
                 if "fill" in fields:
                     plots[index]["fill"] = fields["fill"]
+                if "fill_opacity" in fields:
+                    plots[index]["fill_opacity"] = fields["fill_opacity"]
                 if "hidden" in fields:
                     plots[index]["hidden"] = fields["hidden"]
                 if "style" in fields:

@@ -20,8 +20,6 @@ _REQUIRED_MODULES = [
     ("numpy", "numpy"),
     ("scipy", "scipy"),
     ("matplotlib", "matplotlib"),
-    ("PySide6", "PySide6"),
-    ("pyqtgraph", "pyqtgraph"),
     ("lmfit", "lmfit"),
     ("openpyxl", "openpyxl"),
     ("pyarrow", "pyarrow"),
@@ -83,10 +81,10 @@ def _sanitize(name: str) -> str:
 def cli(ctx: click.Context) -> None:
     """GraphMatrix — scientific data analysis and graphing."""
     if ctx.invoked_subcommand is None:
-        # Backward-compatible: bare `graphmatrix` opens the GUI.
-        from graphmatrix.app import run
+        # Bare `graphmatrix` opens the native Rust GPUI desktop app.
+        from graphmatrix.launcher import launch_gpui
 
-        raise SystemExit(run([]))
+        raise SystemExit(launch_gpui([]))
 
 
 @cli.command("run")
@@ -104,13 +102,13 @@ def run_cmd(paths: tuple[str, ...], open_graph: str | None) -> None:
         for p in pipelines:
             run_pipeline(p)
         if others:
-            from graphmatrix.app import run
+            from graphmatrix.launcher import launch_gpui
 
-            raise SystemExit(run(project_paths=others, open_graph=open_graph))
+            raise SystemExit(launch_gpui(list(others)))
         return
-    from graphmatrix.app import run
+    from graphmatrix.launcher import launch_gpui
 
-    raise SystemExit(run(project_paths=list(paths), open_graph=open_graph))
+    raise SystemExit(launch_gpui(list(paths)))
 
 
 @cli.command("export")
@@ -231,6 +229,15 @@ def doctor_cmd() -> None:
             except Exception as exc:  # noqa: BLE001
                 ver = f"ERROR: {exc}"
             click.echo(f"  [ok]      {label} {ver}".rstrip())
+
+    from graphmatrix.launcher import find_gpui_binary
+
+    gpui = find_gpui_binary()
+    if gpui is None:
+        ok = False
+        click.echo("  [MISSING] graphmatrix-gpui native UI binary")
+    else:
+        click.echo(f"  [ok]      native UI: {gpui}")
 
     click.echo("")
     click.echo("Environment:")

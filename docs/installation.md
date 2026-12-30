@@ -2,10 +2,13 @@
 
 ## Requirements
 
-- Python 3.10 or newer
-- PySide6, NumPy, SciPy, matplotlib, pyqtgraph, lmfit, openpyxl, pyarrow
-- Optional: `h5py` for HDF5/NetCDF, `fastmcp` for the MCP server, `PyVista` and
-  `pyvistaqt` for interactive 3D views
+- Rust stable to build the native GPUI UI (`cargo build --release -p graphmatrix-gpui`)
+- Python 3.10 or newer with NumPy, SciPy, matplotlib, lmfit, openpyxl, pyarrow
+- Optional: `h5py` for HDF5/NetCDF, `fastmcp` for the MCP server
+
+Prebuilt packages are published on GitHub Releases; see
+[Packaging & distribution](PACKAGING.md) for the AppImage, Windows installer,
+macOS DMG and curl installers.
 
 ## Install from source
 
@@ -15,7 +18,8 @@ cd GraphMatrix
 python -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev,mcp]"
-graphmatrix
+cargo build --release -p graphmatrix-gpui
+graphmatrix   # launches the native GPUI UI
 ```
 
 On Windows, activate the environment with `.venv\Scripts\activate`.
@@ -41,18 +45,18 @@ pytest
 | Development | `pip install -e ".[dev]"` | pytest, PyInstaller, ruff, ty, pre-commit |
 | MCP | `pip install -e ".[mcp]"` | FastMCP server (`graphmatrix-mcp`) |
 | HDF5 | `pip install -e ".[hdf5]"` | HDF5 and NetCDF import |
-| 3D plotting | `pip install -e ".[plot3d]"` | PyVista live 3D canvas |
 | Documentation | `pip install -e ".[docs]"` | Sphinx, MyST, sphinx-gallery, marimo |
 
 ## Linux system libraries
 
-PySide6 needs platform libraries on minimal Linux systems:
+The native GPUI UI needs these platform libraries on minimal Linux systems:
 
 ```bash
 sudo apt-get install -y libegl1 libxkbcommon0 libdbus-1-3 libglib2.0-0
 ```
 
-For headless tests and servers set `QT_QPA_PLATFORM=offscreen`.
+`rsvg-convert` (librsvg2-bin) enables PDF/EPS export; PNG/SVG/JPEG/TIFF work
+without it.
 
 ## Development hooks
 

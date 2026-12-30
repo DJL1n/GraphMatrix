@@ -1,13 +1,13 @@
 //! Figure and Worksheet workspaces plus the figure/column inspectors.
 
+use gm_ui::ActionDispatch;
+use gm_ui::px;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Div, FontWeight, Hsla, IntoElement, MouseButton, ParentElement, SharedString,
     Stateful, Styled, div, relative, rgb,
 };
-use gm_ui::px;
 use std::rc::Rc;
-use gm_ui::ActionDispatch;
 
 use gm_bridge::{Figure, Plot};
 use gm_figure::{FigureLayout, FigureRenderOptions, render_paper};
@@ -17,15 +17,9 @@ use gm_ui::{
 };
 
 use crate::chrome::{on, on_ui, on_ui_at};
-use crate::{Act, EditTarget, GraphMatrixApp};
+use crate::{Act, ColorTarget, EditTarget, GraphMatrixApp};
 
-fn boxed_input(
-    app: &GraphMatrixApp,
-    text: String,
-    th: Theme,
-    focused: bool,
-    mono: bool,
-) -> Div {
+fn boxed_input(app: &GraphMatrixApp, text: String, th: Theme, focused: bool, mono: bool) -> Div {
     gm_ui::input_box_with_state(
         text,
         th,
@@ -95,7 +89,7 @@ pub(crate) fn calibration_figure(base: &Figure) -> Figure {
                     [x, f(x)]
                 })
                 .collect(),
-line_width: 2.0,
+            line_width: 2.0,
             symbol_size: 7.0,
             line_style: "solid".into(),
             hidden: false,
@@ -251,11 +245,16 @@ fn editable_range_row(
                         .w(px(100.0))
                         .cursor_pointer()
                         .on_click(on_ui(cx, right_action))
-                        .child(boxed_input(app, b_val, th, editing(app, right_target), true)),
+                        .child(boxed_input(
+                            app,
+                            b_val,
+                            th,
+                            editing(app, right_target),
+                            true,
+                        )),
                 ),
         )
 }
-
 
 fn inspector_section_fields() -> Div {
     div().flex().flex_col().gap(px(5.0)).pt(px(7.0)).pb(px(6.0))
@@ -412,7 +411,13 @@ impl GraphMatrixApp {
                     .child(icon("chevron-left", 13.0, th.text_secondary())),
             );
         }
-        for (i, fig_item) in self.figures.iter().enumerate().skip(tab_start).take(tab_end - tab_start) {
+        for (i, fig_item) in self
+            .figures
+            .iter()
+            .enumerate()
+            .skip(tab_start)
+            .take(tab_end - tab_start)
+        {
             let active = i == self.active_tab;
             let mut tab = div()
                 .id(SharedString::from(format!("graph-tab-{}", i)))
@@ -520,7 +525,10 @@ impl GraphMatrixApp {
                                     .font_family(FONT_MONO)
                                     .text_size(px(9.5))
                                     .text_color(th.text_tertiary())
-                                    .child(crate::actions::graph_type_label(&fig.graph_type).to_lowercase()),
+                                    .child(
+                                        crate::actions::graph_type_label(&fig.graph_type)
+                                            .to_lowercase(),
+                                    ),
                             ),
                     )
                     .child(
@@ -1366,23 +1374,6 @@ impl GraphMatrixApp {
                     .child(div().flex_1())
                     .child(
                         div()
-                            .id(SharedString::from(format!("layer-drag-{}", layer_idx)))
-                            .cursor_pointer()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
-                                    let y = event.position.y.to_f64() as f32 / gm_ui::ui_scale();
-                                    this.begin_layer_drag(layer_idx, y, cx);
-                                    cx.stop_propagation();
-                                }),
-                            )
-                            .on_click(cx.listener(|_, _: &gpui::ClickEvent, _, cx| {
-                                cx.stop_propagation();
-                            }))
-                            .child(icon("move-vertical", 13.0, th.text_tertiary())),
-                    )
-                    .child(
-                        div()
                             .id(SharedString::from(format!("layer-delete-{}", layer_idx)))
                             .cursor_pointer()
                             .on_click(on_ui(cx, format!("fig.remove_layer:{}", layer_idx)))
@@ -1424,11 +1415,8 @@ impl GraphMatrixApp {
                         .h(px(14.0)),
                     );
                 }
-                let legend_display = edit_value(
-                    self,
-                    &EditTarget::PlotLegend(i),
-                    plot.name.clone(),
-                );
+                let legend_display =
+                    edit_value(self, &EditTarget::PlotLegend(i), plot.name.clone());
                 let selected_plot = self.selected_plot == Some(i);
                 let is_single_layer_plot = layer_plots.len() == 1;
                 let eye_id = if pos == 0 && is_single_layer_plot {
@@ -1505,27 +1493,50 @@ impl GraphMatrixApp {
                                 .overflow_hidden(),
                         ),
                     )
-                    .when(pos == 0, |d| {
-                        let drag_y = layer_idx;
-                        d.child(
-                            div()
-                                .id(SharedString::from(format!("layer-drag-{}", layer_idx)))
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, event: &gpui::MouseDownEvent, _window, cx| {
-                                        let y = event.position.y.to_f64() as f32
-                                            / gm_ui::ui_scale();
-                                        this.begin_layer_drag(drag_y, y, cx);
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("plot-fill-{}", i)))
+                            .size(px(22.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(if plot.fill {
+                                th.accent_border()
+                            } else {
+                                th.border_subtle()
+                            })
+                            .bg(if plot.fill {
+                                th.accent_soft()
+                            } else {
+                                th.bg_input()
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_click(on_ui(cx, format!("fig.plot_fill:{}", i)))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(
+                                    move |this, event: &gpui::MouseDownEvent, _window, cx| {
+                                        let scale = gm_ui::ui_scale();
+                                        let x = event.position.x.to_f64() as f32 / scale;
+                                        let y = event.position.y.to_f64() as f32 / scale;
+                                        this.open_color_picker(ColorTarget::Plot(i), Some((x, y)));
+                                        cx.notify();
                                         cx.stop_propagation();
-                                    }),
-                                )
-                                .on_click(cx.listener(|_, _: &gpui::ClickEvent, _, cx| {
-                                    cx.stop_propagation();
-                                }))
-                                .child(icon("move-vertical", 13.0, th.text_tertiary())),
-                        )
-                    })
+                                    },
+                                ),
+                            )
+                            .child(icon(
+                                "paint-bucket",
+                                12.0,
+                                if plot.fill {
+                                    th.accent_text()
+                                } else {
+                                    th.text_tertiary()
+                                },
+                            )),
+                    )
                     .child(
                         div()
                             .id(SharedString::from(delete_id))
@@ -1674,27 +1685,37 @@ impl GraphMatrixApp {
                     ),
             );
         }
-        let reflines_fields = inspector_section_fields()
-            .child(refline_rows)
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(6.0))
-                    .pt(px(2.0))
-                    .child(
-                        button("ref-add-h", "Add H-Line", Some("minus"), ButtonKind::Outline, th)
-                            .flex_1()
-                            .justify_center()
-                            .on_click(on(cx, Act::AddHLine)),
+        let reflines_fields = inspector_section_fields().child(refline_rows).child(
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(6.0))
+                .pt(px(2.0))
+                .child(
+                    button(
+                        "ref-add-h",
+                        "Add H-Line",
+                        Some("minus"),
+                        ButtonKind::Outline,
+                        th,
                     )
-                    .child(
-                        button("ref-add-v", "Add V-Line", Some("move-vertical"), ButtonKind::Outline, th)
-                            .flex_1()
-                            .justify_center()
-                            .on_click(on(cx, Act::AddVLine)),
-                    ),
-            );
+                    .flex_1()
+                    .justify_center()
+                    .on_click(on(cx, Act::AddHLine)),
+                )
+                .child(
+                    button(
+                        "ref-add-v",
+                        "Add V-Line",
+                        Some("move-vertical"),
+                        ButtonKind::Outline,
+                        th,
+                    )
+                    .flex_1()
+                    .justify_center()
+                    .on_click(on(cx, Act::AddVLine)),
+                ),
+        );
 
         // LEGEND section.
         let mut legend_rows = div().flex().flex_col().gap(px(5.0));
@@ -1720,11 +1741,8 @@ impl GraphMatrixApp {
                 .map(|p| p.symbol.clone())
                 .unwrap_or_default();
             let color = rgb(parse_hex(&entry.color, 0x0C8C93));
-            let label_text = edit_value(
-                self,
-                &EditTarget::PlotLegend(plot_idx),
-                entry.name.clone(),
-            );
+            let label_text =
+                edit_value(self, &EditTarget::PlotLegend(plot_idx), entry.name.clone());
             let label_focus = editing(self, &EditTarget::PlotLegend(plot_idx));
             legend_rows = legend_rows.child(
                 div()
@@ -1767,21 +1785,41 @@ impl GraphMatrixApp {
                             .size(px(22.0))
                             .rounded(px(4.0))
                             .border_1()
-                            .border_color(if fig.plots.get(plot_idx).map(|p| p.fill).unwrap_or(false) {
-                                th.accent_border()
-                            } else {
-                                th.border_subtle()
-                            })
-                            .bg(if fig.plots.get(plot_idx).map(|p| p.fill).unwrap_or(false) {
-                                th.accent_soft()
-                            } else {
-                                th.bg_input()
-                            })
+                            .border_color(
+                                if fig.plots.get(plot_idx).map(|p| p.fill).unwrap_or(false) {
+                                    th.accent_border()
+                                } else {
+                                    th.border_subtle()
+                                },
+                            )
+                            .bg(
+                                if fig.plots.get(plot_idx).map(|p| p.fill).unwrap_or(false) {
+                                    th.accent_soft()
+                                } else {
+                                    th.bg_input()
+                                },
+                            )
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
                             .on_click(on_ui(cx, format!("fig.plot_fill:{plot_idx}")))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(
+                                    move |this, event: &gpui::MouseDownEvent, _window, cx| {
+                                        let scale = gm_ui::ui_scale();
+                                        let x = event.position.x.to_f64() as f32 / scale;
+                                        let y = event.position.y.to_f64() as f32 / scale;
+                                        this.open_color_picker(
+                                            ColorTarget::Plot(plot_idx),
+                                            Some((x, y)),
+                                        );
+                                        cx.notify();
+                                        cx.stop_propagation();
+                                    },
+                                ),
+                            )
                             .child(icon(
                                 "paint-bucket",
                                 12.0,
@@ -1843,11 +1881,13 @@ impl GraphMatrixApp {
                             this.begin_legend_opacity(value, cx);
                         }),
                     )
-                    .on_mouse_move(cx.listener(move |this, _: &gpui::MouseMoveEvent, _window, cx| {
-                        if this.opacity_drag {
-                            this.set_legend_opacity(value, cx);
-                        }
-                    })),
+                    .on_mouse_move(cx.listener(
+                        move |this, _: &gpui::MouseMoveEvent, _window, cx| {
+                            if this.opacity_drag {
+                                this.set_legend_opacity(value, cx);
+                            }
+                        },
+                    )),
             );
         }
         let opacity_control = div()
@@ -1958,18 +1998,10 @@ impl GraphMatrixApp {
                     .on_click(on_ui(cx, "fig.legend_reset_pos")),
             );
 
-        div()
-            .w(px(308.0))
-            .flex_none()
-            .h_full()
-            .bg(th.bg_panel())
-            .border_l_1()
-            .border_color(th.border_subtle())
+        let sections = div()
             .flex()
             .flex_col()
-            .overflow_hidden()
-            .child(header)
-            .child(div().h(px(1.0)).w_full().flex_none().bg(th.border_subtle()))
+            .w_full()
             .child(
                 div()
                     .px(px(14.0))
@@ -2046,6 +2078,28 @@ impl GraphMatrixApp {
                             .child(section_header("LEGEND", self.fig_sections[5], th)),
                     )
                     .when(self.fig_sections[5], |d| d.child(legend_fields)),
+            );
+
+        div()
+            .w(px(308.0))
+            .flex_none()
+            .h_full()
+            .bg(th.bg_panel())
+            .border_l_1()
+            .border_color(th.border_subtle())
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(header)
+            .child(div().h(px(1.0)).w_full().flex_none().bg(th.border_subtle()))
+            .child(
+                div()
+                    .id("fig-inspector-scroll")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .overflow_y_scroll()
+                    .child(sections),
             )
     }
 
@@ -2077,13 +2131,9 @@ impl GraphMatrixApp {
             Some(EditTarget::FillStep) => Some("fill_step"),
             _ => None,
         };
-        let ws_view_h = (self.canvas_height + gm_ui::tokens::CANVAS_TAB_BAR
-            - 44.0
-            - 44.0
-            - 28.0
-            - 32.0
-            - 45.0)
-            .max(80.0);
+        let ws_view_h =
+            (self.canvas_height + gm_ui::tokens::CANVAS_TAB_BAR - 44.0 - 44.0 - 28.0 - 32.0 - 45.0)
+                .max(80.0);
         let main = gm_worksheet::render_main_scrolled(
             &self.snapshot.worksheet,
             th,

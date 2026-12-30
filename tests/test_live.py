@@ -6,20 +6,10 @@ from __future__ import annotations
 import os
 
 import numpy as np
-import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from graphmatrix.core.live import LiveFileSource, looks_numeric
-
-pytest.importorskip("PySide6")
-
-
-@pytest.fixture(scope="module")
-def qapp():
-    from PySide6.QtWidgets import QApplication
-
-    return QApplication.instance() or QApplication([])
 
 
 def write(path, text: str) -> None:
@@ -94,95 +84,3 @@ def test_blank_lines_skipped(tmp_path):
     write(path, "x\n1\n\n\n3\n")
     src = LiveFileSource(path)
     assert src.poll() == [[1.0], [3.0]]
-
-
-# -- Controller wiring ------------------------------------------------------------
-
-
-class _WindowStub:
-    """Minimal stand-in carrying a real project + command stack."""
-
-    def __init__(self, project, commands) -> None:
-        self.project = project
-        self.commands = commands
-
-
-def test_controller_appends_rows_via_commands():
-    from graphmatrix.core import commands as cmds
-    from graphmatrix.core.model import Project, Workbook, Worksheet
-    from graphmatrix.ui.live_dialog import LiveController
-
-    project = Project()
-    book = Workbook("StreamBook")
-    book.add_sheet(Worksheet("Sheet1"))
-    project.add_workbook(book)
-    stack = cmds.CommandStack()
-    controller = LiveController(_WindowStub(project, stack))
-
-    feed = _make_feed()
-    src = LiveFileSource(feed)
-    sheet = controller.start(src, "StreamBook", 50)
-    assert sheet.name == "Live feed"
-
-    controller.tick()
-    assert sheet.num_columns == 2
-    assert sheet.column_names == ["t", "sig"]
-    assert sheet.column("sig").float_data()[0] == 1.0
-
-    controller.tick()  # nothing new
-    assert len(sheet.column("t").float_data()) == 1
-
-    # appended rows widen the sheet, one undoable step per tick
-    with open(feed, "a", encoding="utf-8") as fh:
-        fh.write("2.0,4.0\n")
-    controller.tick()
-    assert len(sheet.column("t").float_data()) == 2
-
-    stack.undo()
-    assert len(sheet.column("t").float_data()) == 1
-    stack.undo()  # back to empty
-    assert len(sheet.column("t").float_data()) == 0
-
-    controller.stop_all()
-    assert not controller.has_active()
-
-
-def _make_feed() -> os.PathLike:
-    import tempfile
-    from pathlib import Path
-
-    d = Path(tempfile.mkdtemp())
-    feed = d / "feed.csv"
-    feed.write_text("t,sig\n0.0,1.0\n", encoding="utf-8")
-    return feed
-
-
-# -- MainWindow / dialog smoke -----------------------------------------------------
-
-
-def test_dialog_smoke(qapp, tmp_path):
-    from graphmatrix.ui.live_dialog import LiveDataDialog
-    from graphmatrix.ui.main_window import MainWindow
-
-    window = MainWindow()
-    window.confirm_on_close = False  # suppress the modal save prompt on close
-    path = tmp_path / "feed.csv"
-    write(path, "t,val\n0,1\n")
-
-    dialog = LiveDataDialog(window, controller=window.live, parent=window)
-    dialog.show()
-    dialog.file_edit.setText(str(path))
-    assert dialog._build_source() is not None
-    book_name = dialog.book_combo.currentText()
-    assert book_name, "demo project seeds a workbook"
-    dialog._start()
-    assert window.live.has_active()
-    controller = window.live
-    try:
-        controller.tick()
-        sheet = controller._tasks[0].sheet
-        assert sheet.num_columns == 2
-        assert sheet.column("val").float_data()[0] == 1.0
-    finally:
-        controller.stop_all()
-    window.close()

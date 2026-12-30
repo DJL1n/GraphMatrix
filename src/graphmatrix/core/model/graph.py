@@ -177,6 +177,7 @@ class PlotSpec:
     z: str = ""  # colour/height column for Z_STYLES
     cmap: str = "viridis"  # colormap for colour-mapped / heatmap / contour styles
     fill: bool = False  # paint an area wash under the line
+    fill_opacity: float = 0.15  # area wash opacity (0..1)
     hidden: bool = False  # hide series without deleting its data
 
     def to_dict(self) -> dict[str, Any]:
@@ -197,6 +198,7 @@ class PlotSpec:
             "z": self.z,
             "cmap": self.cmap,
             "fill": bool(self.fill),
+            "fill_opacity": float(self.fill_opacity),
             "hidden": bool(self.hidden),
         }
 
@@ -219,6 +221,7 @@ class PlotSpec:
             z=payload.get("z", ""),
             cmap=payload.get("cmap", "viridis"),
             fill=bool(payload.get("fill", False)),
+            fill_opacity=float(payload.get("fill_opacity", 0.15)),
             hidden=bool(payload.get("hidden", False)),
         )
 

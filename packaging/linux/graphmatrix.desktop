@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=GraphMatrix
+Comment=Scientific data analysis and graphing
+Exec=graphmatrix-gpui %F
+Icon=graphmatrix
+Terminal=false
+Categories=Science;Education;
+MimeType=application/x-graphmatrix-project;
+StartupWMClass=graphmatrix-gpui

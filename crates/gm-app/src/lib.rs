@@ -2,11 +2,11 @@
 //! dialogs for the Precision Instrument design system.
 
 mod actions;
-mod actions_ui;
 mod actions_handlers;
+mod actions_ui;
 mod chrome;
-mod export;
 mod explorer_ws;
+mod export;
 mod figure_ws;
 mod overlays;
 
@@ -358,12 +358,7 @@ pub(crate) fn toggle_axis_scale(
     }
 }
 
-fn point_segment_distance(
-    px: f32,
-    py: f32,
-    a: (f32, f32),
-    b: (f32, f32),
-) -> f32 {
+fn point_segment_distance(px: f32, py: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
     let dx = b.0 - a.0;
     let dy = b.1 - a.1;
     let len_sq = dx * dx + dy * dy;
@@ -382,16 +377,10 @@ fn quick_target_at(
     x: f32,
     y: f32,
 ) -> Option<QuickTarget> {
-    if fig.show_title
-        && !fig.title.trim().is_empty()
-        && layout.title.contains(x, y)
-    {
+    if fig.show_title && !fig.title.trim().is_empty() && layout.title.contains(x, y) {
         return Some(QuickTarget::Title);
     }
-    if fig.show_subtitle
-        && !fig.subtitle.trim().is_empty()
-        && layout.subtitle.contains(x, y)
-    {
+    if fig.show_subtitle && !fig.subtitle.trim().is_empty() && layout.subtitle.contains(x, y) {
         return Some(QuickTarget::Subtitle);
     }
     let multi = layout.panels.len() > 1;
@@ -689,13 +678,6 @@ pub struct AppOptions {
 }
 
 #[derive(Clone, Debug)]
-pub struct LayerDragState {
-    pub from: usize,
-    pub start_y: f32,
-    pub target: usize,
-}
-
-#[derive(Clone, Debug)]
 pub struct DragState {
     pub start_win: (f32, f32),
     pub start_ann: (f64, f64),
@@ -810,7 +792,7 @@ pub struct GraphMatrixApp {
     pub row_anchor: Option<u32>,
     pub legend_drag: Option<((f32, f32), (f64, f64))>,
     pub opacity_drag: bool,
-    pub layer_drag: Option<LayerDragState>,
+    pub fill_opacity_drag: bool,
     pub linear_limits: HashMap<(String, u8), [f64; 2]>,
     pub text_input: gpui::Entity<gm_ui::TextInputState>,
     _input_subscription: gpui::Subscription,
@@ -987,12 +969,10 @@ impl GraphMatrixApp {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle);
         let text_input = cx.new(|cx| gm_ui::TextInputState::new(window, cx));
-        let input_subscription = cx.subscribe(
-            &text_input,
-            |this, _, event: &gm_ui::TextInputEvent, cx| {
+        let input_subscription =
+            cx.subscribe(&text_input, |this, _, event: &gm_ui::TextInputEvent, cx| {
                 this.on_text_input_event(event, cx);
-            },
-        );
+            });
         let workspace = options
             .workspace
             .unwrap_or(match options.workspace_name.as_deref() {
@@ -1014,7 +994,10 @@ impl GraphMatrixApp {
         available_fonts.sort_by_key(|name| name.to_lowercase());
         available_fonts.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
         for bundled in ["Inter", "JetBrains Mono"] {
-            if !available_fonts.iter().any(|name| name.eq_ignore_ascii_case(bundled)) {
+            if !available_fonts
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(bundled))
+            {
                 available_fonts.push(bundled.to_string());
             }
         }
@@ -1086,7 +1069,7 @@ impl GraphMatrixApp {
             row_anchor: None,
             legend_drag: None,
             opacity_drag: false,
-            layer_drag: None,
+            fill_opacity_drag: false,
             linear_limits: HashMap::new(),
             text_input,
             _input_subscription: input_subscription,
@@ -1175,15 +1158,19 @@ impl GraphMatrixApp {
     /// The figure as currently displayed, with the view zoom and pixel pan
     /// applied to its axis domains (the model keeps its base ranges).
     pub fn display_figure(&self) -> Figure {
-        let mut fig = gm_figure::view_figure(self.active_figure(), self.zoom as f64 / 100.0, self.pan);
+        let mut fig =
+            gm_figure::view_figure(self.active_figure(), self.zoom as f64 / 100.0, self.pan);
         fig.plots.retain(|p| !p.hidden);
         let visible: Vec<String> = fig
             .plots
             .iter()
             .flat_map(|p| [p.legend.clone(), p.name.clone()])
             .collect();
-        fig.legend
-            .retain(|entry| visible.iter().any(|name| name == &entry.name || name == &entry.name));
+        fig.legend.retain(|entry| {
+            visible
+                .iter()
+                .any(|name| name == &entry.name || name == &entry.name)
+        });
         fig
     }
 
@@ -1192,11 +1179,7 @@ impl GraphMatrixApp {
     pub(crate) fn export_ready_figure(&self) -> Figure {
         let ex = &self.snapshot.export;
         let mut fig = if ex.preserve_zoom {
-            gm_figure::view_figure(
-                self.active_figure(),
-                self.zoom as f64 / 100.0,
-                self.pan,
-            )
+            gm_figure::view_figure(self.active_figure(), self.zoom as f64 / 100.0, self.pan)
         } else {
             self.active_figure().clone()
         };
@@ -1218,15 +1201,13 @@ impl GraphMatrixApp {
         if ex.match_aspect {
             let base = self.active_figure();
             if base.width_mm > 0.0 && base.height_mm > 0.0 && fig.width_mm > 0.0 {
-                fig.height_mm = (fig.width_mm * base.height_mm / base.width_mm * 1000.0).round() / 1000.0;
+                fig.height_mm =
+                    (fig.width_mm * base.height_mm / base.width_mm * 1000.0).round() / 1000.0;
             }
         }
         fig.show_grid = ex.include_grid;
         if ex.white_print {
-            fig.paper_label = format!(
-                "White · {:.0} × {:.0} mm",
-                fig.width_mm, fig.height_mm
-            );
+            fig.paper_label = format!("White · {:.0} × {:.0} mm", fig.width_mm, fig.height_mm);
         }
         fig
     }
@@ -1245,13 +1226,9 @@ impl GraphMatrixApp {
             .position(|r| r.index == row)
             .unwrap_or_else(|| row.saturating_sub(1) as usize) as f32;
         let row_top = row_pos * 24.0;
-        let view_h = (self.canvas_height + gm_ui::tokens::CANVAS_TAB_BAR
-            - 44.0
-            - 44.0
-            - 28.0
-            - 32.0
-            - 45.0)
-            .max(80.0);
+        let view_h =
+            (self.canvas_height + gm_ui::tokens::CANVAS_TAB_BAR - 44.0 - 44.0 - 28.0 - 32.0 - 45.0)
+                .max(80.0);
         if row_top < self.ws_scroll_y {
             self.ws_scroll_y = row_top;
         } else if row_top + 24.0 > self.ws_scroll_y + view_h {
@@ -1696,7 +1673,11 @@ impl GraphMatrixApp {
             }
             return;
         }
-        if self.workspace == Workspace::Worksheet && !self.show_welcome && !mods.control && !mods.alt {
+        if self.workspace == Workspace::Worksheet
+            && !self.show_welcome
+            && !mods.control
+            && !mods.alt
+        {
             if key == "enter" {
                 let row = self.snapshot.worksheet.selection.active_row;
                 let col = self.snapshot.worksheet.selection.active_col;
@@ -1833,23 +1814,16 @@ impl GraphMatrixApp {
             return;
         }
         let (dx, dy) = match event.delta {
-            ScrollDelta::Pixels(point) => (
-                point.x.to_f64() as f32,
-                point.y.to_f64() as f32,
-            ),
+            ScrollDelta::Pixels(point) => (point.x.to_f64() as f32, point.y.to_f64() as f32),
             ScrollDelta::Lines(point) => (point.x * 36.0, point.y * 36.0),
         };
         if dx.abs() < 1e-6 && dy.abs() < 1e-6 {
             return;
         }
         let rows = self.snapshot.worksheet.rows.len() as f32;
-        let view_h = (self.canvas_height + gm_ui::tokens::CANVAS_TAB_BAR
-            - 44.0
-            - 44.0
-            - 28.0
-            - 32.0
-            - 45.0)
-            .max(80.0);
+        let view_h =
+            (self.canvas_height + gm_ui::tokens::CANVAS_TAB_BAR - 44.0 - 44.0 - 28.0 - 32.0 - 45.0)
+                .max(80.0);
         let max_y = (rows * 24.0 - view_h).max(0.0);
         self.ws_scroll_y = (self.ws_scroll_y - dy).clamp(0.0, max_y);
         let content_w = gm_worksheet::column_left(
@@ -1920,13 +1894,8 @@ impl GraphMatrixApp {
                 let fit = self.page_fit_scale();
                 let (base_w, base_h) = gm_figure::paper_size(self.active_figure());
                 let old_size = (base_w * fit * old, base_h * fit * old);
-                self.page_pan = anchored_page_zoom(
-                    self.paper_origin,
-                    old_size,
-                    self.page_pan,
-                    pos,
-                    new / old,
-                );
+                self.page_pan =
+                    anchored_page_zoom(self.paper_origin, old_size, self.page_pan, pos, new / old);
                 self.page_zoom = new;
             }
         }
@@ -1963,10 +1932,8 @@ impl GraphMatrixApp {
         if over_3d {
             let view = self.active_figure().view3d.clone();
             let middle = event.button == gpui::MouseButton::Middle;
-            let panning = middle
-                || event.modifiers.shift
-                || self.space_held
-                || self.active_tool == Tool::Pan;
+            let panning =
+                middle || event.modifiers.shift || self.space_held || self.active_tool == Tool::Pan;
             self.drag3d = Some(if panning {
                 Drag3D::Pan {
                     start_win,
@@ -2092,11 +2059,7 @@ impl GraphMatrixApp {
         cx.notify();
     }
 
-    pub fn paper_right_click(
-        &mut self,
-        event: &MouseDownEvent,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn paper_right_click(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
         if self.export_open || !self.has_graph() {
             return;
         }
@@ -2154,18 +2117,20 @@ impl GraphMatrixApp {
                     let dy = (win_y - start_win.1) / page_scale;
                     let view = &mut self.active_figure_mut().view3d;
                     view.azimuth = start_azimuth - dx as f64 * 0.5;
-                    view.elevation =
-                        (start_elevation - dy as f64 * 0.5).clamp(-89.0, 89.0);
+                    view.elevation = (start_elevation - dy as f64 * 0.5).clamp(-89.0, 89.0);
                 }
-                Drag3D::Pan { start_win, start_pan } => {
+                Drag3D::Pan {
+                    start_win,
+                    start_pan,
+                } => {
                     let dx = (win_x - start_win.0) / page_scale;
                     let dy = (win_y - start_win.1) / page_scale;
                     let plot = gm_figure::FigureLayout::compute(self.active_figure()).plot;
                     let view = &mut self.active_figure_mut().view3d;
-                    view.pan_x = (start_pan.0 + dx as f64 / plot.w.max(1.0) as f64)
-                        .clamp(-3.0, 3.0);
-                    view.pan_y = (start_pan.1 + dy as f64 / plot.h.max(1.0) as f64)
-                        .clamp(-3.0, 3.0);
+                    view.pan_x =
+                        (start_pan.0 + dx as f64 / plot.w.max(1.0) as f64).clamp(-3.0, 3.0);
+                    view.pan_y =
+                        (start_pan.1 + dy as f64 / plot.h.max(1.0) as f64).clamp(-3.0, 3.0);
                 }
             }
             cx.notify();
@@ -2263,9 +2228,8 @@ impl GraphMatrixApp {
         if self.drag3d.take().is_some() {
             self.sync_view3d_to_bridge();
             self.mark_dirty();
-            self.status_message = Some(
-                "3D view updated — drag rotates, Shift/right-drag pans, scroll zooms".into(),
-            );
+            self.status_message =
+                Some("3D view updated — drag rotates, Shift/right-drag pans, scroll zooms".into());
             cx.notify();
             return;
         }
@@ -2279,7 +2243,8 @@ impl GraphMatrixApp {
                 serde_json::json!({"fields": {"legend_x": x, "legend_y": y}}),
             );
             self.mark_dirty();
-            self.status_message = Some("Legend repositioned — drag it on the figure to move".into());
+            self.status_message =
+                Some("Legend repositioned — drag it on the figure to move".into());
         }
         if self.page_pan_drag.take().is_some() {
             self.status_message = Some("Figure page panned — Fit (⌘0) resets view".into());
@@ -2354,14 +2319,11 @@ impl Render for GraphMatrixApp {
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
             .on_key_up(cx.listener(Self::handle_key_up))
-            .on_mouse_move(cx.listener(|this, event, _window, cx| {
-                this.layer_drag_move(event, cx);
-            }))
             .on_mouse_up(
                 gpui::MouseButton::Left,
-                cx.listener(|this, _: &gpui::MouseUpEvent, _window, cx| {
+                cx.listener(|this, _: &gpui::MouseUpEvent, _window, _cx| {
                     this.opacity_drag = false;
-                    this.finish_layer_drag(cx);
+                    this.fill_opacity_drag = false;
                 }),
             )
             .child(self.render_menu_bar(cx))

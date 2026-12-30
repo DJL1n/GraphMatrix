@@ -1,21 +1,16 @@
 //! Publication-paper figure scene renderer.
 
+use gm_ui::px;
 use gpui::{
     Background, Bounds, ContentMask, FontWeight, Hsla, IntoElement, ParentElement, PathBuilder,
     Pixels, Point, Styled, Window, canvas, div, point, rgb, rgba, size, svg,
 };
-use gm_ui::px;
 
 use gm_bridge::{Figure, Plot};
 use gm_ui::{FONT_MONO, FONT_SANS, Theme};
 
-use crate::layout::{
-    FigureLayout, PanelLayout, Rect, figure_font_name, figure_style,
-    uses_panels,
-};
-use crate::marker::{
-    MarkerShape, marker_is_solid, marker_polygon, marker_segments, marker_shape,
-};
+use crate::layout::{FigureLayout, PanelLayout, Rect, figure_font_name, figure_style, uses_panels};
+use crate::marker::{MarkerShape, marker_is_solid, marker_polygon, marker_segments, marker_shape};
 use crate::marks::{Mark, build_panel_marks, cmap_color, panel_is_3d};
 use crate::math::render_math;
 
@@ -151,7 +146,7 @@ fn paint_mark(window: &mut Window, origin: Point<Pixels>, mark: Mark) {
             }
             builder.close();
             if let Ok(path) = builder.build() {
-                window.paint_path(path, alpha(hex("000000", poly.color), poly.alpha));
+                window.paint_path(path, alpha(poly.color, poly.alpha));
             }
         }
         Mark::Rect(rect) => {
@@ -244,10 +239,7 @@ pub fn paint_marker_in_bounds(
     let scale = gm_ui::ui_scale();
     let w = bounds.size.width.to_f64() as f32 / scale;
     let h = bounds.size.height.to_f64() as f32 / scale;
-    let center = point(
-        bounds.origin.x + px(w * 0.5),
-        bounds.origin.y + px(h * 0.5),
-    );
+    let center = point(bounds.origin.x + px(w * 0.5), bounds.origin.y + px(h * 0.5));
     let radius = px(w.min(h) * 0.34);
     paint_marker_at(window, center, radius, shape, color, fill, px(width));
 }
@@ -305,10 +297,7 @@ fn panel_figure(fig: &Figure, panel_index: usize, multi: bool) -> Figure {
         out.annotation.leader = out.annotation.leader && panel_index == 0;
         out.hover.active = out.hover.active && panel_index == 0;
     }
-    if multi
-        && fig.graph_type.eq_ignore_ascii_case("x-twin")
-        && panel_index > 0
-    {
+    if multi && fig.graph_type.eq_ignore_ascii_case("x-twin") && panel_index > 0 {
         out.y_label.clear();
     }
     if fig.graph_type.eq_ignore_ascii_case("stack-line") {
@@ -483,162 +472,166 @@ fn paint_plot(
     // Axes spines: L-shape (dark left/bottom, pale top/right) or full box.
     // 3D styles draw their own 3D box through the shared marks.
     if !is_3d {
-    let spine_w = axis_width * z;
-    if fig.show_y_axis {
-        stroke_line(
-            window,
-            origin,
-            (plot.x, plot.y),
-            (plot.x, plot.bottom()),
-            spine_w,
-            spine,
-        );
-    }
-    if fig.show_x_axis {
-        stroke_line(
-            window,
-            origin,
-            (plot.x, plot.bottom()),
-            (plot.right(), plot.bottom()),
-            spine_w,
-            spine,
-        );
-    }
-    let pale = rgb(style.grid_color);
-    let two_line = fig.axis_style.eq_ignore_ascii_case("two-line");
-    if fig.axis_style.eq_ignore_ascii_case("box") {
-        stroke_line(
-            window,
-            origin,
-            (plot.x, plot.y),
-            (plot.right(), plot.y),
-            spine_w,
-            spine,
-        );
-        stroke_line(
-            window,
-            origin,
-            (plot.right(), plot.y),
-            (plot.right(), plot.bottom()),
-            spine_w,
-            spine,
-        );
-    } else if !two_line {
-        stroke_line(
-            window,
-            origin,
-            (plot.x, plot.y),
-            (plot.right(), plot.y),
-            1.0 * z,
-            pale,
-        );
-        stroke_line(
-            window,
-            origin,
-            (plot.right(), plot.y),
-            (plot.right(), plot.bottom()),
-            1.0 * z,
-            pale,
-        );
-    }
+        let spine_w = axis_width * z;
+        if fig.show_y_axis {
+            stroke_line(
+                window,
+                origin,
+                (plot.x, plot.y),
+                (plot.x, plot.bottom()),
+                spine_w,
+                spine,
+            );
+        }
+        if fig.show_x_axis {
+            stroke_line(
+                window,
+                origin,
+                (plot.x, plot.bottom()),
+                (plot.right(), plot.bottom()),
+                spine_w,
+                spine,
+            );
+        }
+        let pale = rgb(style.grid_color);
+        let two_line = fig.axis_style.eq_ignore_ascii_case("two-line");
+        if fig.axis_style.eq_ignore_ascii_case("box") {
+            stroke_line(
+                window,
+                origin,
+                (plot.x, plot.y),
+                (plot.right(), plot.y),
+                spine_w,
+                spine,
+            );
+            stroke_line(
+                window,
+                origin,
+                (plot.right(), plot.y),
+                (plot.right(), plot.bottom()),
+                spine_w,
+                spine,
+            );
+        } else if !two_line {
+            stroke_line(
+                window,
+                origin,
+                (plot.x, plot.y),
+                (plot.right(), plot.y),
+                1.0 * z,
+                pale,
+            );
+            stroke_line(
+                window,
+                origin,
+                (plot.right(), plot.y),
+                (plot.right(), plot.bottom()),
+                1.0 * z,
+                pale,
+            );
+        }
 
-    // Ticks along the bottom and left edges, following the active domains.
-    let minor = rgba((axis_color << 8) | 0x8C);
-    let x_tick = |len: f32| -> (f32, f32) {
-        match tick_direction.as_str() {
-            "in" => (plot.bottom() - len, plot.bottom()),
-            "inout" => (plot.bottom() - len * 0.5, plot.bottom() + len * 0.5),
-            _ => (plot.bottom(), plot.bottom() + len),
-        }
-    };
-    let y_tick = |len: f32| -> (f32, f32) {
-        match tick_direction.as_str() {
-            "in" => (plot.x, plot.x + len),
-            "inout" => (plot.x - len * 0.5, plot.x + len * 0.5),
-            _ => (plot.x - len, plot.x),
-        }
-    };
-    if fig.show_x_axis {
-        if fig.show_minor_ticks {
-            let minors = fig.x_minor_tick_count.clamp(1, 12) as usize;
-            for pair in layout.x_ticks.windows(2) {
-                let (a, b) = (pair[0].0, pair[1].0);
-                for k in 1..=minors {
-                    let value = a + (b - a) * k as f64 / (minors + 1) as f64;
-                    let x = layout.map_x(value);
-                    let (y0, y1) = x_tick(2.5 * z);
-                    stroke_line(window, origin, (x, y0), (x, y1), 0.8 * z, minor);
-                }
-            }
-        }
-        for (value, _) in &layout.x_ticks {
-            let x = layout.map_x(*value);
-            let (y0, y1) = x_tick(4.5 * z);
-            stroke_line(window, origin, (x, y0), (x, y1), 1.1 * z, minor);
-        }
-    }
-    if fig.show_y_axis {
-        if fig.show_minor_ticks {
-            let minors = fig.y_minor_tick_count.clamp(1, 12) as usize;
-            for pair in layout.y_ticks.windows(2) {
-                let (a, b) = (pair[0].0, pair[1].0);
-                for k in 1..=minors {
-                    let value = a + (b - a) * k as f64 / (minors + 1) as f64;
-                    let y = layout.map_y(value);
-                    let (x0, x1) = y_tick(2.5 * z);
-                    stroke_line(window, origin, (x0, y), (x1, y), 0.8 * z, minor);
-                }
-            }
-        }
-        for (value, _) in &layout.y_ticks {
-            let y = layout.map_y(*value);
-            let (x0, x1) = y_tick(4.5 * z);
-            stroke_line(window, origin, (x0, y), (x1, y), 1.1 * z, minor);
-        }
-    }
-
-    // Secondary (right-hand) Y axis for double-Y plots.
-    if layout.has_y2 {
-        let y_span = |len: f32| -> (f32, f32) {
+        // Ticks along the bottom and left edges, following the active domains.
+        let minor = rgba((axis_color << 8) | 0x8C);
+        let x_tick = |len: f32| -> (f32, f32) {
             match tick_direction.as_str() {
-                "in" => (plot.right(), plot.right() - len),
-                "inout" => (plot.right() - len * 0.5, plot.right() + len * 0.5),
-                _ => (plot.right(), plot.right() + len),
+                "in" => (plot.bottom() - len, plot.bottom()),
+                "inout" => (plot.bottom() - len * 0.5, plot.bottom() + len * 0.5),
+                _ => (plot.bottom(), plot.bottom() + len),
             }
         };
-        stroke_line(
-            window,
-            origin,
-            (plot.right(), plot.y),
-            (plot.right(), plot.bottom()),
-            spine_w,
-            spine,
-        );
-        if fig.show_minor_ticks {
-            let minors = fig.y_minor_tick_count.clamp(1, 12) as usize;
-            for pair in layout.y2_ticks.windows(2) {
-                let (a, b) = (pair[0].0, pair[1].0);
-                for k in 1..=minors {
-                    let value = a + (b - a) * k as f64 / (minors + 1) as f64;
-                    let y = layout.map_y2(value);
-                    let (x0, x1) = y_span(2.5 * z);
-                    stroke_line(window, origin, (x0, y), (x1, y), 0.8 * z, minor);
+        let y_tick = |len: f32| -> (f32, f32) {
+            match tick_direction.as_str() {
+                "in" => (plot.x, plot.x + len),
+                "inout" => (plot.x - len * 0.5, plot.x + len * 0.5),
+                _ => (plot.x - len, plot.x),
+            }
+        };
+        if fig.show_x_axis {
+            if fig.show_minor_ticks {
+                let minors = fig.x_minor_tick_count.clamp(1, 12) as usize;
+                for pair in layout.x_ticks.windows(2) {
+                    let (a, b) = (pair[0].0, pair[1].0);
+                    for k in 1..=minors {
+                        let value = a + (b - a) * k as f64 / (minors + 1) as f64;
+                        let x = layout.map_x(value);
+                        let (y0, y1) = x_tick(2.5 * z);
+                        stroke_line(window, origin, (x, y0), (x, y1), 0.8 * z, minor);
+                    }
                 }
             }
+            for (value, _) in &layout.x_ticks {
+                let x = layout.map_x(*value);
+                let (y0, y1) = x_tick(4.5 * z);
+                stroke_line(window, origin, (x, y0), (x, y1), 1.1 * z, minor);
+            }
         }
-        for (value, _) in &layout.y2_ticks {
-            let y = layout.map_y2(*value);
-            let (x0, x1) = y_span(4.5 * z);
-            stroke_line(window, origin, (x0, y), (x1, y), 1.1 * z, minor);
+        if fig.show_y_axis {
+            if fig.show_minor_ticks {
+                let minors = fig.y_minor_tick_count.clamp(1, 12) as usize;
+                for pair in layout.y_ticks.windows(2) {
+                    let (a, b) = (pair[0].0, pair[1].0);
+                    for k in 1..=minors {
+                        let value = a + (b - a) * k as f64 / (minors + 1) as f64;
+                        let y = layout.map_y(value);
+                        let (x0, x1) = y_tick(2.5 * z);
+                        stroke_line(window, origin, (x0, y), (x1, y), 0.8 * z, minor);
+                    }
+                }
+            }
+            for (value, _) in &layout.y_ticks {
+                let y = layout.map_y(*value);
+                let (x0, x1) = y_tick(4.5 * z);
+                stroke_line(window, origin, (x0, y), (x1, y), 1.1 * z, minor);
+            }
         }
-    }
+
+        // Secondary (right-hand) Y axis for double-Y plots.
+        if layout.has_y2 {
+            let y_span = |len: f32| -> (f32, f32) {
+                match tick_direction.as_str() {
+                    "in" => (plot.right(), plot.right() - len),
+                    "inout" => (plot.right() - len * 0.5, plot.right() + len * 0.5),
+                    _ => (plot.right(), plot.right() + len),
+                }
+            };
+            stroke_line(
+                window,
+                origin,
+                (plot.right(), plot.y),
+                (plot.right(), plot.bottom()),
+                spine_w,
+                spine,
+            );
+            if fig.show_minor_ticks {
+                let minors = fig.y_minor_tick_count.clamp(1, 12) as usize;
+                for pair in layout.y2_ticks.windows(2) {
+                    let (a, b) = (pair[0].0, pair[1].0);
+                    for k in 1..=minors {
+                        let value = a + (b - a) * k as f64 / (minors + 1) as f64;
+                        let y = layout.map_y2(value);
+                        let (x0, x1) = y_span(2.5 * z);
+                        stroke_line(window, origin, (x0, y), (x1, y), 0.8 * z, minor);
+                    }
+                }
+            }
+            for (value, _) in &layout.y2_ticks {
+                let y = layout.map_y2(*value);
+                let (x0, x1) = y_span(4.5 * z);
+                stroke_line(window, origin, (x0, y), (x1, y), 1.1 * z, minor);
+            }
+        }
     }
 
     // Colorbar for Z-carrying 2D styles and 3D surface.
     if layout.has_colorbar {
         let cb = layout.colorbar;
         let (lo, hi) = (layout.colorbar_range[0], layout.colorbar_range[1]);
-        let span = if (hi - lo).abs() < 1e-12 { 1.0 } else { hi - lo };
+        let span = if (hi - lo).abs() < 1e-12 {
+            1.0
+        } else {
+            hi - lo
+        };
         let steps = 64usize;
         let step_h = cb.h / steps as f32;
         for i in 0..steps {
@@ -651,10 +644,38 @@ fn paint_plot(
             window.paint_quad(gpui::fill(bounds, rgb(color)));
         }
         let border = rgb(style.ink_secondary);
-        stroke_line(window, origin, (cb.x, cb.y), (cb.right(), cb.y), 0.8 * z, border);
-        stroke_line(window, origin, (cb.x, cb.bottom()), (cb.right(), cb.bottom()), 0.8 * z, border);
-        stroke_line(window, origin, (cb.x, cb.y), (cb.x, cb.bottom()), 0.8 * z, border);
-        stroke_line(window, origin, (cb.right(), cb.y), (cb.right(), cb.bottom()), 0.8 * z, border);
+        stroke_line(
+            window,
+            origin,
+            (cb.x, cb.y),
+            (cb.right(), cb.y),
+            0.8 * z,
+            border,
+        );
+        stroke_line(
+            window,
+            origin,
+            (cb.x, cb.bottom()),
+            (cb.right(), cb.bottom()),
+            0.8 * z,
+            border,
+        );
+        stroke_line(
+            window,
+            origin,
+            (cb.x, cb.y),
+            (cb.x, cb.bottom()),
+            0.8 * z,
+            border,
+        );
+        stroke_line(
+            window,
+            origin,
+            (cb.right(), cb.y),
+            (cb.right(), cb.bottom()),
+            0.8 * z,
+            border,
+        );
         for step in 0..=4 {
             let frac = step as f32 / 4.0;
             let y = cb.bottom() - frac * cb.h;
@@ -791,143 +812,141 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
         let panel_fig = panel_figure(fig, panel_index, multi);
         let is_3d = panel_is_3d(&panel_fig);
         if !is_3d {
-        if panel_fig.show_x_axis {
-            for (value, label) in &panel.x_ticks {
-                let x = panel.map_x(*value);
+            if panel_fig.show_x_axis {
+                for (value, label) in &panel.x_ticks {
+                    let x = panel.map_x(*value);
+                    paper = paper.child(
+                        div()
+                            .absolute()
+                            .left(px(x - 22.0 * z))
+                            .top(px(panel.plot.bottom() + 9.0 * z))
+                            .w(px(44.0 * z))
+                            .flex()
+                            .justify_center()
+                            .font_family(figure_font(&panel_fig.tick_font))
+                            .text_size(px(style.tick_pt * z))
+                            .font_weight(FontWeight(400.0))
+                            .line_height(px(style.tick_pt * 1.2 * z))
+                            .text_color(rgb(style.ink_secondary))
+                            .whitespace_nowrap()
+                            .child(render_math(&format!("${label}$"))),
+                    );
+                }
+            }
+            if panel_fig.show_y_axis && !panel_fig.graph_type.eq_ignore_ascii_case("stack-line") {
+                for (value, label) in &panel.y_ticks {
+                    let y = panel.map_y(*value);
+                    paper = paper.child(
+                        div()
+                            .absolute()
+                            .left(px(panel.plot.x - 54.0 * z))
+                            .top(px(y - 6.5 * z))
+                            .w(px(42.0 * z))
+                            .flex()
+                            .justify_end()
+                            .font_family(figure_font(&panel_fig.tick_font))
+                            .text_size(px(style.tick_pt * z))
+                            .font_weight(FontWeight(400.0))
+                            .line_height(px(style.tick_pt * 1.2 * z))
+                            .text_color(rgb(style.ink_secondary))
+                            .whitespace_nowrap()
+                            .child(render_math(&format!("${label}$"))),
+                    );
+                }
+            }
+            if panel.has_y2 && panel_fig.show_y_axis {
+                for (value, label) in &panel.y2_ticks {
+                    let y = panel.map_y2(*value);
+                    paper = paper.child(
+                        div()
+                            .absolute()
+                            .left(px(panel.plot.right() + 10.0 * z))
+                            .top(px(y - 6.5 * z))
+                            .w(px(42.0 * z))
+                            .flex()
+                            .justify_start()
+                            .font_family(figure_font(&panel_fig.tick_font))
+                            .text_size(px(style.tick_pt * z))
+                            .font_weight(FontWeight(400.0))
+                            .line_height(px(style.tick_pt * 1.2 * z))
+                            .text_color(rgb(style.ink_secondary))
+                            .whitespace_nowrap()
+                            .child(render_math(&format!("${label}$"))),
+                    );
+                }
+            }
+            if panel_fig.show_x_axis && !panel_fig.x_label.trim().is_empty() {
                 paper = paper.child(
                     div()
                         .absolute()
-                        .left(px(x - 22.0 * z))
-                        .top(px(panel.plot.bottom() + 9.0 * z))
-                        .w(px(44.0 * z))
+                        .left(px(panel.x_label.x))
+                        .top(px(panel.x_label.y))
+                        .w(px(panel.x_label.w))
                         .flex()
                         .justify_center()
-                        .font_family(figure_font(&panel_fig.tick_font))
-                        .text_size(px(style.tick_pt * z))
-                        .font_weight(FontWeight(400.0))
-                        .line_height(px(style.tick_pt * 1.2 * z))
-                        .text_color(rgb(style.ink_secondary))
+                        .font_family(figure_font(&panel_fig.label_font))
+                        .text_size(px(style.label_pt * z))
+                        .font_weight(FontWeight(600.0))
+                        .line_height(px(style.label_pt * 1.2 * z))
+                        .text_color(rgb(style.ink))
                         .whitespace_nowrap()
-                        .child(render_math(&format!("${label}$"))),
+                        .child(render_math(&panel_fig.x_label)),
                 );
             }
-        }
-        if panel_fig.show_y_axis
-            && !panel_fig.graph_type.eq_ignore_ascii_case("stack-line")
-        {
-            for (value, label) in &panel.y_ticks {
-                let y = panel.map_y(*value);
+            if panel_fig.show_y_axis && !panel_fig.y_label.trim().is_empty() {
+                let y_label_pt = style.label_pt;
+                let y_label_text = render_math(&panel_fig.y_label);
+                let y_label_family = figure_font_name(&panel_fig.label_font);
+                let y_label_w = gm_ui::text_outline::measure_text_width_for_family(
+                    &y_label_text,
+                    y_label_pt,
+                    600,
+                    &y_label_family,
+                ) * z;
+                let y_label_path = gm_ui::text_outline::rotated_text_path_for_family(
+                    &y_label_text,
+                    y_label_pt,
+                    600,
+                    &y_label_family,
+                );
                 paper = paper.child(
-                    div()
+                    svg()
+                        .path(y_label_path)
                         .absolute()
-                        .left(px(panel.plot.x - 54.0 * z))
-                        .top(px(y - 6.5 * z))
-                        .w(px(42.0 * z))
-                        .flex()
-                        .justify_end()
-                        .font_family(figure_font(&panel_fig.tick_font))
-                        .text_size(px(style.tick_pt * z))
-                        .font_weight(FontWeight(400.0))
-                        .line_height(px(style.tick_pt * 1.2 * z))
-                        .text_color(rgb(style.ink_secondary))
-                        .whitespace_nowrap()
-                        .child(render_math(&format!("${label}$"))),
+                        .left(px((panel.plot.x - 67.0 * z).max(2.0 * z)))
+                        .top(px(panel.plot.y + (panel.plot.h - y_label_w) * 0.5))
+                        .w(px(16.0 * z))
+                        .h(px(y_label_w))
+                        .text_color(rgb(style.ink)),
                 );
             }
-        }
-        if panel.has_y2 && panel_fig.show_y_axis {
-            for (value, label) in &panel.y2_ticks {
-                let y = panel.map_y2(*value);
+            if panel.has_y2 && panel_fig.show_y_axis && !panel_fig.y2_label.trim().is_empty() {
+                let y2_label_pt = style.label_pt;
+                let y2_label_text = render_math(&panel_fig.y2_label);
+                let y2_label_family = figure_font_name(&panel_fig.label_font);
+                let y2_label_w = gm_ui::text_outline::measure_text_width_for_family(
+                    &y2_label_text,
+                    y2_label_pt,
+                    600,
+                    &y2_label_family,
+                ) * z;
+                let y2_label_path = gm_ui::text_outline::rotated_text_path_for_family(
+                    &y2_label_text,
+                    y2_label_pt,
+                    600,
+                    &y2_label_family,
+                );
                 paper = paper.child(
-                    div()
+                    svg()
+                        .path(y2_label_path)
                         .absolute()
-                        .left(px(panel.plot.right() + 10.0 * z))
-                        .top(px(y - 6.5 * z))
-                        .w(px(42.0 * z))
-                        .flex()
-                        .justify_start()
-                        .font_family(figure_font(&panel_fig.tick_font))
-                        .text_size(px(style.tick_pt * z))
-                        .font_weight(FontWeight(400.0))
-                        .line_height(px(style.tick_pt * 1.2 * z))
-                        .text_color(rgb(style.ink_secondary))
-                        .whitespace_nowrap()
-                        .child(render_math(&format!("${label}$"))),
+                        .left(px(panel.plot.right() + 48.0 * z))
+                        .top(px(panel.plot.y + (panel.plot.h - y2_label_w) * 0.5))
+                        .w(px(16.0 * z))
+                        .h(px(y2_label_w))
+                        .text_color(rgb(style.ink)),
                 );
             }
-        }
-        if panel_fig.show_x_axis && !panel_fig.x_label.trim().is_empty() {
-            paper = paper.child(
-                div()
-                    .absolute()
-                    .left(px(panel.x_label.x))
-                    .top(px(panel.x_label.y))
-                    .w(px(panel.x_label.w))
-                    .flex()
-                    .justify_center()
-                    .font_family(figure_font(&panel_fig.label_font))
-                    .text_size(px(style.label_pt * z))
-                    .font_weight(FontWeight(600.0))
-                    .line_height(px(style.label_pt * 1.2 * z))
-                    .text_color(rgb(style.ink))
-                    .whitespace_nowrap()
-                    .child(render_math(&panel_fig.x_label)),
-            );
-        }
-        if panel_fig.show_y_axis && !panel_fig.y_label.trim().is_empty() {
-            let y_label_pt = style.label_pt;
-            let y_label_text = render_math(&panel_fig.y_label);
-            let y_label_family = figure_font_name(&panel_fig.label_font);
-            let y_label_w = gm_ui::text_outline::measure_text_width_for_family(
-                &y_label_text,
-                y_label_pt,
-                600,
-                &y_label_family,
-            ) * z;
-            let y_label_path = gm_ui::text_outline::rotated_text_path_for_family(
-                &y_label_text,
-                y_label_pt,
-                600,
-                &y_label_family,
-            );
-            paper = paper.child(
-                svg()
-                    .path(y_label_path)
-                    .absolute()
-                    .left(px((panel.plot.x - 67.0 * z).max(2.0 * z)))
-                    .top(px(panel.plot.y + (panel.plot.h - y_label_w) * 0.5))
-                    .w(px(16.0 * z))
-                    .h(px(y_label_w))
-                    .text_color(rgb(style.ink)),
-            );
-        }
-        if panel.has_y2 && panel_fig.show_y_axis && !panel_fig.y2_label.trim().is_empty() {
-            let y2_label_pt = style.label_pt;
-            let y2_label_text = render_math(&panel_fig.y2_label);
-            let y2_label_family = figure_font_name(&panel_fig.label_font);
-            let y2_label_w = gm_ui::text_outline::measure_text_width_for_family(
-                &y2_label_text,
-                y2_label_pt,
-                600,
-                &y2_label_family,
-            ) * z;
-            let y2_label_path = gm_ui::text_outline::rotated_text_path_for_family(
-                &y2_label_text,
-                y2_label_pt,
-                600,
-                &y2_label_family,
-            );
-            paper = paper.child(
-                svg()
-                    .path(y2_label_path)
-                    .absolute()
-                    .left(px(panel.plot.right() + 48.0 * z))
-                    .top(px(panel.plot.y + (panel.plot.h - y2_label_w) * 0.5))
-                    .w(px(16.0 * z))
-                    .h(px(y2_label_w))
-                    .text_color(rgb(style.ink)),
-            );
-        }
         }
         if panel.has_colorbar {
             let cb = panel.colorbar;
@@ -1016,7 +1035,10 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
                 paper = paper.child(
                     div()
                         .absolute()
-                        .left(px((x + 5.0 * z).min(panel.plot.right() - 90.0 * z)).max(px(panel.plot.x + 2.0 * z)))
+                        .left(
+                            px((x + 5.0 * z).min(panel.plot.right() - 90.0 * z))
+                                .max(px(panel.plot.x + 2.0 * z)),
+                        )
                         .top(px(panel.plot.y + 4.0 * z))
                         .w(px(110.0 * z))
                         .font_family(FONT_MONO)
@@ -1093,10 +1115,7 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
                 style_kind.as_str(),
                 "scatter" | "bar" | "heatmap" | "contour" | "color-mapped scatter"
             );
-            let draw_box = matches!(
-                style_kind.as_str(),
-                "bar" | "heatmap" | "contour"
-            );
+            let draw_box = matches!(style_kind.as_str(), "bar" | "heatmap" | "contour");
             let shape = if draw_box || !draw_line {
                 None
             } else {
@@ -1119,7 +1138,13 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
                         let bw = px((w - 4.0 * z).max(4.0));
                         let bh = px((h * 0.55).max(4.0));
                         let by = cy - px(h * 0.275);
-                        window.paint_quad(gpui::fill(Bounds { origin: point(bx, by), size: size(bw, bh) }, color));
+                        window.paint_quad(gpui::fill(
+                            Bounds {
+                                origin: point(bx, by),
+                                size: size(bw, bh),
+                            },
+                            color,
+                        ));
                     } else if draw_line {
                         let mut builder = PathBuilder::stroke(px((2.0 * z).max(0.7)));
                         builder.move_to(point(bounds.origin.x, cy));
@@ -1249,7 +1274,6 @@ pub fn render_paper(fig: &Figure, _theme: Theme, opts: &FigureRenderOptions) -> 
                     .bg(rgb(style.ink)),
             );
         }
-
     }
 
     // Hover crosshair ring, value badges and data readout popover.

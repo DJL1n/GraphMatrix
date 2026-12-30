@@ -85,16 +85,12 @@ fn is_marker_style(style: &str) -> bool {
 }
 
 pub fn panel_is_3d(fig: &Figure) -> bool {
-    fig.plots
-        .iter()
-        .any(|p| plot_style(p).starts_with("3d "))
+    fig.plots.iter().any(|p| plot_style(p).starts_with("3d "))
 }
 
 pub fn panel_index_is_3d(fig: &Figure, panel_index: usize, multi: bool) -> bool {
     fig.plots.iter().any(|p| {
-        !p.hidden
-            && plot_style(p).starts_with("3d ")
-            && (!multi || p.panel as usize == panel_index)
+        !p.hidden && plot_style(p).starts_with("3d ") && (!multi || p.panel as usize == panel_index)
     })
 }
 
@@ -167,10 +163,7 @@ fn cmap_stops(name: &str) -> &'static [(f32, (u8, u8, u8))] {
             (1.0, (122, 4, 3)),
         ],
         "gray" | "grey" => &[(0.0, (0, 0, 0)), (1.0, (255, 255, 255))],
-        _ => &[
-            (0.0, (68, 1, 84)),
-            (1.0, (253, 231, 37)),
-        ],
+        _ => &[(0.0, (68, 1, 84)), (1.0, (253, 231, 37))],
     }
 }
 
@@ -188,7 +181,9 @@ pub fn cmap_color(name: &str, fraction: f32) -> u32 {
                 (value - left_pos) / span
             };
             let mix = |a: u8, b: u8| -> u32 {
-                (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u32
+                (a as f32 + (b as f32 - a as f32) * t)
+                    .round()
+                    .clamp(0.0, 255.0) as u32
             };
             return (mix(left_rgb.0, right_rgb.0) << 16)
                 | (mix(left_rgb.1, right_rgb.1) << 8)
@@ -335,8 +330,7 @@ fn add_errorbars(
     if plot.points.is_empty() || (plot.yerr.is_empty() && plot.xerr.is_empty()) {
         return;
     }
-    let width = (plot.line_width.clamp(0.25, 30.0) as f32 * 0.75 * line_scale * z)
-        .max(0.8 * z);
+    let width = (plot.line_width.clamp(0.25, 30.0) as f32 * 0.75 * line_scale * z).max(0.8 * z);
     let cap = 3.5 * z;
     let stride = (plot.points.len() / 220).max(1);
     for (index, p) in plot.points.iter().enumerate().step_by(stride) {
@@ -349,16 +343,44 @@ fn add_errorbars(
             let (x1, y1) = map_point(plot, layout, p[0], p[1] - ev);
             let (x2, y2) = map_point(plot, layout, p[0], p[1] + ev);
             add_polyline(marks, vec![(x1, y1), (x2, y2)], width, color, 0xFF, None);
-            add_polyline(marks, vec![(px - cap, y1), (px + cap, y1)], width, color, 0xFF, None);
-            add_polyline(marks, vec![(px - cap, y2), (px + cap, y2)], width, color, 0xFF, None);
+            add_polyline(
+                marks,
+                vec![(px - cap, y1), (px + cap, y1)],
+                width,
+                color,
+                0xFF,
+                None,
+            );
+            add_polyline(
+                marks,
+                vec![(px - cap, y2), (px + cap, y2)],
+                width,
+                color,
+                0xFF,
+                None,
+            );
         }
         if index < plot.xerr.len() && finite(plot.xerr[index]) && plot.xerr[index] > 0.0 {
             let ev = plot.xerr[index];
             let (x1, y1) = map_point(plot, layout, p[0] - ev, p[1]);
             let (x2, y2) = map_point(plot, layout, p[0] + ev, p[1]);
             add_polyline(marks, vec![(x1, y1), (x2, y2)], width, color, 0xFF, None);
-            add_polyline(marks, vec![(x1, py - cap), (x1, py + cap)], width, color, 0xFF, None);
-            add_polyline(marks, vec![(x2, py - cap), (x2, py + cap)], width, color, 0xFF, None);
+            add_polyline(
+                marks,
+                vec![(x1, py - cap), (x1, py + cap)],
+                width,
+                color,
+                0xFF,
+                None,
+            );
+            add_polyline(
+                marks,
+                vec![(x2, py - cap), (x2, py + cap)],
+                width,
+                color,
+                0xFF,
+                None,
+            );
         }
     }
 }
@@ -368,9 +390,7 @@ fn add_bars(marks: &mut Vec<Mark>, plot: &Plot, layout: &FigureLayout, color: u3
         return;
     }
     let plot_rect = layout.plot;
-    let baseline = layout
-        .map_y(0.0)
-        .clamp(plot_rect.y, plot_rect.bottom());
+    let baseline = layout.map_y(0.0).clamp(plot_rect.y, plot_rect.bottom());
     let count = plot.points.len();
     let width = (plot_rect.w / count.max(1) as f32 * 0.72).clamp(2.0 * z, 42.0 * z);
     let stride = (count / 260).max(1);
@@ -469,7 +489,11 @@ fn add_heatmap(marks: &mut Vec<Mark>, plot: &Plot, layout: &FigureLayout, contou
     let Some((lo, hi)) = grid_bounds(grid) else {
         return;
     };
-    let span = if (hi - lo).abs() < 1e-12 { 1.0 } else { hi - lo };
+    let span = if (hi - lo).abs() < 1e-12 {
+        1.0
+    } else {
+        hi - lo
+    };
     let nx = grid.x.len();
     let ny = grid.y.len();
     for row in 0..ny {
@@ -544,7 +568,11 @@ fn marching_square(level: f64, vals: [Option<f64>; 4]) -> Option<(Vec<(usize, f6
         let vb = v[b] - level;
         if (va <= 0.0 && vb > 0.0) || (va > 0.0 && vb <= 0.0) {
             let denom = vb - va;
-            let t = if denom.abs() < 1e-12 { 0.5 } else { (-va / denom).clamp(0.0, 1.0) };
+            let t = if denom.abs() < 1e-12 {
+                0.5
+            } else {
+                (-va / denom).clamp(0.0, 1.0)
+            };
             out.push((edge, t));
         }
     }
@@ -562,9 +590,7 @@ fn layout_paper_fallback() -> u32 {
 fn view3d_frame(view: &View3D, plot_rect: crate::layout::Rect) -> (f32, f32, f32, f32, f32) {
     let az = (view.azimuth as f32).to_radians();
     let el = (view.elevation.clamp(-89.0, 89.0) as f32).to_radians();
-    let scale = plot_rect.w.min(plot_rect.h)
-        * 0.40
-        * (view.zoom.clamp(0.15, 20.0) as f32);
+    let scale = plot_rect.w.min(plot_rect.h) * 0.40 * (view.zoom.clamp(0.15, 20.0) as f32);
     let cx = plot_rect.x + plot_rect.w * (0.5 + view.pan_x as f32);
     let cy = plot_rect.y + plot_rect.h * (0.52 + view.pan_y as f32);
     (az, el, scale, cx, cy)
@@ -626,18 +652,30 @@ fn add_3d_axes(
     let project = |nx: f32, ny: f32, nz: f32| -> (f32, f32) {
         let xr = nx * cos_az - ny * sin_az;
         let yr = nx * sin_az + ny * cos_az;
-        (
-            cx + xr * scale,
-            cy - (nz * cos_el - yr * sin_el) * scale,
-        )
+        (cx + xr * scale, cy - (nz * cos_el - yr * sin_el) * scale)
     };
     let pts: Vec<(f32, f32)> = (0..8)
-        .map(|i| project(corners_x[i] as f32, corners_y[i] as f32, corners_z[i] as f32))
+        .map(|i| {
+            project(
+                corners_x[i] as f32,
+                corners_y[i] as f32,
+                corners_z[i] as f32,
+            )
+        })
         .collect();
     for (a, b) in [
-        (0, 1), (1, 2), (2, 3), (3, 0),
-        (4, 5), (5, 6), (6, 7), (7, 4),
-        (0, 4), (1, 5), (2, 6), (3, 7),
+        (0, 1),
+        (1, 2),
+        (2, 3),
+        (3, 0),
+        (4, 5),
+        (5, 6),
+        (6, 7),
+        (7, 4),
+        (0, 4),
+        (1, 5),
+        (2, 6),
+        (3, 7),
     ] {
         add_polyline(
             marks,
@@ -672,9 +710,17 @@ fn add_3d(
             return;
         }
         let mut order: Vec<usize> = (0..pts.len()).collect();
-        order.sort_by(|&a, &b| depths[a].partial_cmp(&depths[b]).unwrap_or(std::cmp::Ordering::Equal));
+        order.sort_by(|&a, &b| {
+            depths[a]
+                .partial_cmp(&depths[b])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         let (zmin, zmax) = zrange.unwrap_or((0.0, 1.0));
-        let zspan = if (zmax - zmin).abs() < 1e-12 { 1.0 } else { zmax - zmin };
+        let zspan = if (zmax - zmin).abs() < 1e-12 {
+            1.0
+        } else {
+            zmax - zmin
+        };
         let radius = (plot.symbol_size.clamp(1.0, 80.0) as f32 * 0.55 * z).max(2.0 * z);
         let shape = marker_for(plot, &style_name).unwrap_or(MarkerShape::Circle);
         let stride = (order.len() / 1200).max(1);
@@ -722,7 +768,11 @@ fn add_3d(
     }
     let zlo = finite_zs.iter().cloned().fold(f64::INFINITY, f64::min);
     let zhi = finite_zs.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let zspan = if (zhi - zlo).abs() < 1e-12 { 1.0 } else { zhi - zlo };
+    let zspan = if (zhi - zlo).abs() < 1e-12 {
+        1.0
+    } else {
+        zhi - zlo
+    };
     let fill_nan = |zs: &mut Vec<f64>| {
         for v in zs.iter_mut() {
             if !finite(*v) {
@@ -838,20 +888,19 @@ pub fn build_panel_marks(
         let color = hex(&plot.color, 0x1F77B4);
         let width = (plot.line_width.clamp(0.25, 30.0) as f32 * line_scale * z).max(0.4);
         let dashes = dashes_for(plot, z);
+        let fill_alpha = (plot.fill_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
         if plot.fill && !is_z_style(&kind) && kind != "area" {
             if plot.points.len() >= 2 {
                 let pts = mapped_points(plot, layout);
                 if pts.len() >= 2 {
-                    let baseline = layout
-                        .map_y(0.0)
-                        .clamp(plot_rect.y, plot_rect.bottom());
+                    let baseline = layout.map_y(0.0).clamp(plot_rect.y, plot_rect.bottom());
                     let mut poly = vec![(pts[0].0, baseline)];
                     poly.extend(pts.iter().copied());
                     poly.push((pts.last().unwrap().0, baseline));
                     marks.push(Mark::Polygon(Polygon {
                         pts: poly,
                         color,
-                        alpha: 0x1F,
+                        alpha: fill_alpha,
                     }));
                 }
             }
@@ -864,24 +913,42 @@ pub fn build_panel_marks(
             "line+symbol" => {
                 let pts = mapped_points(plot, layout);
                 add_polyline(&mut marks, pts, width, color, 0xFF, dashes);
-                add_markers(&mut marks, plot, layout, &kind, color, style.paper_bg, z, false, &plot.cmap);
+                add_markers(
+                    &mut marks,
+                    plot,
+                    layout,
+                    &kind,
+                    color,
+                    style.paper_bg,
+                    z,
+                    false,
+                    &plot.cmap,
+                );
             }
             "scatter" => {
-                add_markers(&mut marks, plot, layout, &kind, color, style.paper_bg, z, false, &plot.cmap);
+                add_markers(
+                    &mut marks,
+                    plot,
+                    layout,
+                    &kind,
+                    color,
+                    style.paper_bg,
+                    z,
+                    false,
+                    &plot.cmap,
+                );
             }
             "area" => {
                 let pts = mapped_points(plot, layout);
                 if pts.len() >= 2 {
-                    let baseline = layout
-                        .map_y(0.0)
-                        .clamp(plot_rect.y, plot_rect.bottom());
+                    let baseline = layout.map_y(0.0).clamp(plot_rect.y, plot_rect.bottom());
                     let mut poly = vec![(pts[0].0, baseline)];
                     poly.extend(pts.iter().copied());
                     poly.push((pts.last().unwrap().0, baseline));
                     marks.push(Mark::Polygon(Polygon {
                         pts: poly,
                         color,
-                        alpha: 0x4D,
+                        alpha: fill_alpha,
                     }));
                     add_polyline(&mut marks, pts, width, color, 0xFF, dashes);
                 }
@@ -902,10 +969,30 @@ pub fn build_panel_marks(
                     .collect();
                 add_polyline(&mut marks, pts, width, color, 0xFF, dashes);
                 add_errorbars(&mut marks, plot, layout, color, z, line_scale);
-                add_markers(&mut marks, plot, layout, &kind, color, style.paper_bg, z, false, &plot.cmap);
+                add_markers(
+                    &mut marks,
+                    plot,
+                    layout,
+                    &kind,
+                    color,
+                    style.paper_bg,
+                    z,
+                    false,
+                    &plot.cmap,
+                );
             }
             "color-mapped scatter" => {
-                add_markers(&mut marks, plot, layout, &kind, color, style.paper_bg, z, true, &plot.cmap);
+                add_markers(
+                    &mut marks,
+                    plot,
+                    layout,
+                    &kind,
+                    color,
+                    style.paper_bg,
+                    z,
+                    true,
+                    &plot.cmap,
+                );
             }
             "heatmap" => add_heatmap(&mut marks, plot, layout, false, z),
             "contour" => add_heatmap(&mut marks, plot, layout, true, z),
@@ -922,7 +1009,8 @@ pub fn build_panel_marks(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::Rect;
+    use crate::figure_style;
+    use crate::layout::{FigureLayout, Rect};
 
     #[test]
     fn view3d_rotation_zoom_and_pan_change_projection() {
@@ -960,6 +1048,40 @@ mod tests {
         let (p3, _, _) = project_3d(&xs, &ys, &zs, plot, &panned);
         assert!((p3[0].0 - p0[0].0 - 40.0).abs() < 0.1);
         assert!((p3[0].1 - p0[0].1 + 60.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn area_fill_uses_series_color_at_twenty_five_percent() {
+        let mut fig = gm_bridge::demo_snapshot().figure;
+        fig.plots = vec![Plot {
+            style_kind: "area".into(),
+            color: "#112233".into(),
+            points: vec![[0.0, 0.0], [1.0, 1.0]],
+            ..Plot::default()
+        }];
+        let layout = FigureLayout::compute(&fig);
+        let style = figure_style(&fig);
+        let marks = build_panel_marks(&fig, &layout, &style, 1.0, 1.0);
+        let polygon = marks
+            .iter()
+            .find_map(|m| match m {
+                Mark::Polygon(p) => Some(p),
+                _ => None,
+            })
+            .expect("area plot should draw a polygon");
+        assert_eq!(polygon.color, 0x112233);
+        assert_eq!(polygon.alpha, 0x26);
+
+        fig.plots[0].fill_opacity = 0.5;
+        let marks = build_panel_marks(&fig, &layout, &style, 1.0, 1.0);
+        let alpha = marks
+            .iter()
+            .find_map(|m| match m {
+                Mark::Polygon(p) => Some(p.alpha),
+                _ => None,
+            })
+            .expect("area plot should draw a polygon");
+        assert_eq!(alpha, 0x80);
     }
 
     #[test]

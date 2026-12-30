@@ -56,20 +56,35 @@ graphmatrix
 
 ### Requirements
 
-- Python 3.10+
-- PySide6, NumPy, SciPy, matplotlib, pyqtgraph, lmfit, openpyxl, pyarrow
+- Rust stable (to build the native GPUI UI)
+- Python 3.10+ with NumPy, SciPy, matplotlib, lmfit, openpyxl, pyarrow
 - Optional: h5py (HDF5), fastmcp (MCP server)
+
+### Prebuilt installers
+
+Download the latest Linux AppImage/tarball, Windows installer/zip, or macOS DMG
+from [GitHub Releases](https://github.com/hitaishi2222/GraphMatrix/releases).
+
+```bash
+# Linux / macOS
+curl -fsSL https://github.com/hitaishi2222/GraphMatrix/releases/latest/download/install.sh | sh
+
+# Windows PowerShell
+irm https://github.com/hitaishi2222/GraphMatrix/releases/latest/download/install.ps1 | iex
+```
 
 ## Quick start
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
+cargo build --release -p graphmatrix-gpui
 
-# run the app
-PYTHONPATH=src python -m graphmatrix
+# run the native default UI
+python -m graphmatrix
+# or directly: ./target/release/graphmatrix-gpui
 
-# run the tests (core only, no GUI required)
+# run the tests
 pytest
 ```
 
@@ -83,19 +98,19 @@ graphmatrix
 ## Layout
 
 ```
+crates/         Rust GPUI desktop UI (gm-app, gm-figure, gm-worksheet, gm-bridge, …)
 src/graphmatrix/
-  core/        Qt-free engine: model, commands, project I/O, analysis, scripting
-  ui/          PySide6 views: main window, panels, graph editor, dialogs, console
-  plugins/     Drop-in plugins discovered at startup
-tests/         Core + analysis + I/O + export + scripting + headless UI tests
-examples/      Sample scripts and projects
-packaging/     PyInstaller spec + build script
+  core/        Qt-free scientific engine: model, commands, project I/O, analysis
+  bridge/      Python sidecar service used by the native UI
+  gpui/        Pure state/layout helpers shared with the bridge
+tests/         Core + bridge + analysis + I/O + export + scripting tests
+packaging/     Sidecar PyInstaller spec, installers, AppImage/DMG/Inno Setup files
 docs/          Usage, packaging, gallery, notebooks, and Sphinx site
-.github/       CI matrix (Windows/macOS/Linux)
+.github/       CI matrix and tagged release packaging (Linux/Windows/macOS)
 ```
 
-The golden rule: **`core/` never imports PySide6.** That keeps the engine
-testable, headless-batchable, and free to be accelerated later without touching the UI.
+The golden rule: **`core/` stays toolkit-free.** The native UI talks to the
+Python engine only through the `graphmatrix.bridge` sidecar process.
 
 ## Capabilities
 

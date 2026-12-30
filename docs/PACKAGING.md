@@ -1,67 +1,69 @@
 # Packaging & distribution
 
-GraphMatrix ships as a frozen desktop bundle per platform. Freezing is set up from the
-start (milestone M0) because Python desktop distribution is the classic place these
-projects stall.
+GraphMatrix 0.0.4 ships the native Rust GPUI desktop UI (`graphmatrix-gpui`) with a
+frozen Python sidecar (`graphmatrix-bridge`) that owns the Qt-free scientific core.
+The legacy Python Qt and `gpui-toolkit` frontends are no longer shipped.
+
+## Release artifacts
+
+Pushing a `v*` tag runs `.github/workflows/release.yml`, which produces and uploads:
+
+- **Linux x86_64**: `GraphMatrix-linux-x86_64.tar.gz` and
+  `GraphMatrix-linux-x86_64.AppImage`.
+- **Windows x64**: portable `GraphMatrix-windows-x64.zip` and Inno Setup
+  installer `GraphMatrix-windows-x64-setup.exe`.
+- **macOS**: `GraphMatrix-macos-x86_64.dmg` and `GraphMatrix-macos-aarch64.dmg`.
+- `install.sh` (Linux/macOS curl installer), `install.ps1` (Windows PowerShell
+  installer), and `SHA256SUMS`.
+
+Quick install:
+
+```bash
+# Linux / macOS
+curl -fsSL https://github.com/hitaishi2222/GraphMatrix/releases/latest/download/install.sh | sh
+
+# Windows PowerShell
+irm https://github.com/hitaishi2222/GraphMatrix/releases/latest/download/install.ps1 | iex
+```
 
 ## Build locally
 
 ```bash
-pip install -e ".[dev]"
-python -m PyInstaller packaging/graphmatrix.spec --noconfirm --clean
+cargo build --release -p graphmatrix-gpui
+python -m pip install -e ".[dev]"
+python -m PyInstaller packaging/bridge.spec --noconfirm --clean
 ```
 
-Output:
+`packaging/build.sh` performs all three steps. The resulting UI binary is
+`target/release/graphmatrix-gpui` and the sidecar bundle is under
+`dist/graphmatrix-bridge/`.
 
-- Linux/Windows: `dist/graphmatrix/` (a directory bundle; run `dist/graphmatrix/graphmatrix`)
-- macOS: `dist/GraphMatrix.app`
+## How the sidecar is found
 
-`packaging/build.sh` does install → test → build in one step.
-
-### One-directory vs one-file
-
-The spec uses **one-directory** (`COLLECT`). It starts faster and triggers fewer
-antivirus false positives than `--onefile`. If you need a single file, add
-`--onefile`-style `EXE(..., a.binaries, a.datas, ...)`; expect slower cold start.
+`gm-bridge` checks `GRAPHMATRIX_BRIDGE`, then executable-relative locations
+(same folder, `resources/`, `resources/bin/`, `bridge/`, macOS
+`../Resources/`, and `../lib/graphmatrix/`), before falling back to a local
+Python interpreter during development. Source checkouts still work with
+`python -m graphmatrix.bridge`.
 
 ## Platform notes
 
+### Linux
+
+- The AppImage/tarball contains the Rust UI, the frozen Python sidecar and
+  `rsvg-convert` when available for PDF/EPS export.
+- Runtime system libraries are EGL/XKB/GLib/DBus. The AppImage is the
+  recommended install; `install.sh` installs the tarball to
+  `~/.local/lib/graphmatrix` and symlinks `~/.local/bin/graphmatrix-gpui`.
+
 ### Windows
 
-- Code-sign the executable with Authenticode (an EV certificate avoids SmartScreen
-  warnings). `signtool sign /fd sha256 /tr <timestamp-url> /td sha256 dist\graphmatrix\graphmatrix.exe`.
-- Build on the oldest Windows you intend to support.
+- The portable zip and Inno Setup installer include `graphmatrix-gpui.exe`,
+  `graphmatrix-bridge.exe` and its `_internal/` runtime.
+- Code-sign the binaries with Authenticode to avoid SmartScreen warnings.
 
 ### macOS
 
-- The spec builds a `.app`. Notarize (not just sign) for Gatekeeper:
-  `codesign --deep --force --options runtime --sign "Developer ID Application: …" dist/GraphMatrix.app`
-  then `xcrun notarytool submit … --wait` and `xcrun stapler staple dist/GraphMatrix.app`.
-- Build per-architecture (arm64, x86_64) or produce a universal2 build.
-
-### Linux
-
-- Bundle as AppImage or ship a `.deb`/`.rpm`. The frozen binary still needs system
-  EGL/XKB libraries (the CI installs `libegl1 libxkbcommon0 libdbus-1-3 libglib2.0-0`).
-
-## Qt plugin pitfalls
-
-Frozen Qt apps most commonly fail because a platform plugin or image-format plugin
-is missing. PyInstaller's PySide6 hooks usually handle this; if you hit
-`could not load the Qt platform plugin "xcb"`, set `QT_DEBUG_PLUGINS=1` and confirm
-`PySide6/plugins/platforms/` landed in the bundle.
-
-## CI
-
-`.github/workflows/ci.yml`:
-
-- **test** job: matrix of Ubuntu / macOS / Windows × Python 3.11 / 3.13, runs the
-  headless test suite (`QT_QPA_PLATFORM=offscreen`).
-- **build** job: on `v*` tags, produces bundles for all three platforms as artifacts.
-
-## Roadmap for shipping (M6 remaining)
-
-- Installers: WiX/MSI (Windows), DMG (macOS), AppImage + deb (Linux).
-- Auto-update channel.
-- Opt-in crash reporting and telemetry.
-- Versioned project-format stability guarantees.
+- The app bundle places both binaries in `GraphMatrix.app/Contents/MacOS/`.
+- CI builds ad-hoc signed DMGs; for public distribution, sign with a Developer
+  ID and notarize the DMG.

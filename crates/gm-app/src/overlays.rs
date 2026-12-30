@@ -1,12 +1,12 @@
 //! Menu dropdowns, Graph type submenu and the Export figure dialog overlay.
 
+use gm_ui::px;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Bounds, Div, Entity, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, PathBuilder, Pixels, Point, SharedString, Stateful, Styled, Window, div,
-    point, rgb, rgba,
+    ParentElement, PathBuilder, Pixels, Point, SharedString, Stateful, Styled, Window, div, point,
+    relative, rgb, rgba,
 };
-use gm_ui::px;
 
 use gm_ui::{
     ButtonKind, FONT_MONO, FONT_SANS, TextInputState, Theme, button, icon, micro, micro_small,
@@ -14,7 +14,10 @@ use gm_ui::{
 };
 
 use crate::chrome::{on, on_ui};
-use crate::{Act, COLOR_PRESETS, ColorTarget, ConfirmAction, EditTarget, FormAction, GraphMatrixApp, MenuId, Modal};
+use crate::{
+    Act, COLOR_PRESETS, ColorTarget, ConfirmAction, EditTarget, FormAction, GraphMatrixApp, MenuId,
+    Modal,
+};
 
 fn menu_base(th: Theme, left: f32, top: f32, width: f32) -> Div {
     div()
@@ -369,7 +372,11 @@ impl GraphMatrixApp {
                 cx,
                 "m-grid",
                 "Plot grid",
-                if self.active_figure().show_grid { Some("check") } else { None },
+                if self.active_figure().show_grid {
+                    Some("check")
+                } else {
+                    None
+                },
                 None,
                 false,
                 th,
@@ -379,7 +386,11 @@ impl GraphMatrixApp {
                 cx,
                 "m-bg-grid",
                 "Background grid",
-                if self.show_bg_grid { Some("check") } else { None },
+                if self.show_bg_grid {
+                    Some("check")
+                } else {
+                    None
+                },
                 None,
                 false,
                 th,
@@ -496,7 +507,14 @@ impl GraphMatrixApp {
         for (i, label) in graph_types.iter().enumerate() {
             let graph_type = &self.active_figure().graph_type;
             let gid = crate::actions::graph_type_id(graph_type);
-            let ids = ["simple", "stack", "stack-line", "double-y", "x-twin", "grid"];
+            let ids = [
+                "simple",
+                "stack",
+                "stack-line",
+                "double-y",
+                "x-twin",
+                "grid",
+            ];
             let active = ids.get(i).copied() == Some(gid)
                 || (i == 0 && (graph_type == "Simple panel" || graph_type == "Simple"))
                 || (i == 1 && graph_type == "Stack (vertical)")
@@ -579,7 +597,11 @@ impl GraphMatrixApp {
                 .child(icon(
                     "chart-spline",
                     13.0,
-                    if active { th.accent_text() } else { th.text_tertiary() },
+                    if active {
+                        th.accent_text()
+                    } else {
+                        th.text_tertiary()
+                    },
                 ))
                 .child(
                     div()
@@ -623,11 +645,26 @@ impl GraphMatrixApp {
         )> = match menu {
             MenuId::File => vec![
                 ("New project…", Some("plus"), Some("⌘N"), Act::NewProject),
-                ("Open project…", Some("folder-open"), Some("⌘O"), Act::OpenProject),
+                (
+                    "Open project…",
+                    Some("folder-open"),
+                    Some("⌘O"),
+                    Act::OpenProject,
+                ),
                 ("Save", Some("save"), Some("⌘S"), Act::SaveProject),
                 ("Save as…", None, Some("⌘⇧S"), Act::SaveProjectAs),
-                ("Export figure…", Some("download"), Some("⌘E"), Act::OpenExport),
-                ("Preferences…", Some("sliders-horizontal"), Some("⌘,"), Act::ShowPreferences),
+                (
+                    "Export figure…",
+                    Some("download"),
+                    Some("⌘E"),
+                    Act::OpenExport,
+                ),
+                (
+                    "Preferences…",
+                    Some("sliders-horizontal"),
+                    Some("⌘,"),
+                    Act::ShowPreferences,
+                ),
             ],
             MenuId::Edit => vec![
                 ("Undo", Some("undo-2"), Some("⌘Z"), Act::Undo),
@@ -642,57 +679,202 @@ impl GraphMatrixApp {
                 ("Add workbook", Some("book-open"), None, Act::AddWorkbook),
                 ("Add worksheet", Some("table-2"), None, Act::AddSheet),
                 ("Import data…", Some("upload"), None, Act::ImportData),
-                ("Export worksheet CSV…", Some("download"), None, Act::ExportCsv),
+                (
+                    "Export worksheet CSV…",
+                    Some("download"),
+                    None,
+                    Act::ExportCsv,
+                ),
                 ("Sample data", Some("sparkles"), None, Act::AddSampleData),
-                ("Add Row at End", Some("plus"), Some("⌘⌥N"), Act::WorksheetAddRow),
-                ("Add Column at End", Some("columns-3"), Some("⌘⌥C"), Act::WorksheetAddColumn),
-                ("Insert Row Above", Some("rows-3"), Some("⌘⌥="), Act::WorksheetInsertRow),
+                (
+                    "Add Row at End",
+                    Some("plus"),
+                    Some("⌘⌥N"),
+                    Act::WorksheetAddRow,
+                ),
+                (
+                    "Add Column at End",
+                    Some("columns-3"),
+                    Some("⌘⌥C"),
+                    Act::WorksheetAddColumn,
+                ),
+                (
+                    "Insert Row Above",
+                    Some("rows-3"),
+                    Some("⌘⌥="),
+                    Act::WorksheetInsertRow,
+                ),
                 ("Insert Row Below", None, None, Act::WorksheetInsertRowBelow),
-                ("Delete Selected Rows", Some("trash-2"), Some("⌘⌥−"), Act::WorksheetDeleteRow),
-                ("Delete Selected Columns", Some("trash-2"), Some("⇧⌘⌥−"), Act::WorksheetDeleteColumn),
+                (
+                    "Delete Selected Rows",
+                    Some("trash-2"),
+                    Some("⌘⌥−"),
+                    Act::WorksheetDeleteRow,
+                ),
+                (
+                    "Delete Selected Columns",
+                    Some("trash-2"),
+                    Some("⇧⌘⌥−"),
+                    Act::WorksheetDeleteColumn,
+                ),
             ],
             MenuId::Analyze => vec![
-                ("Peak analysis", Some("waves"), None, Act::AnalysisTool("peaks")),
-                ("Descriptive statistics", Some("sigma"), None, Act::AnalysisTool("describe")),
-                ("Linear regression", Some("chart-line"), None, Act::AnalysisTool("linear")),
-                ("Nonlinear least squares", Some("chart-spline"), None, Act::AnalysisTool("nls")),
-                ("Smoothing", Some("filter"), None, Act::AnalysisTool("smooth")),
+                (
+                    "Peak analysis",
+                    Some("waves"),
+                    None,
+                    Act::AnalysisTool("peaks"),
+                ),
+                (
+                    "Descriptive statistics",
+                    Some("sigma"),
+                    None,
+                    Act::AnalysisTool("describe"),
+                ),
+                (
+                    "Linear regression",
+                    Some("chart-line"),
+                    None,
+                    Act::AnalysisTool("linear"),
+                ),
+                (
+                    "Nonlinear least squares",
+                    Some("chart-spline"),
+                    None,
+                    Act::AnalysisTool("nls"),
+                ),
+                (
+                    "Smoothing",
+                    Some("filter"),
+                    None,
+                    Act::AnalysisTool("smooth"),
+                ),
             ],
             MenuId::Export => vec![
-                ("Export figure…", Some("download"), Some("⌘E"), Act::OpenExport),
-                ("Export all graphs…", Some("layers"), None, Act::ShowExportAll),
-                ("Export worksheet CSV…", Some("table-2"), None, Act::ExportCsv),
-                ("Export Python script…", Some("file-code"), None, Act::ExportScript),
-                ("Export analysis bundle…", Some("database"), None, Act::ExportBundle),
+                (
+                    "Export figure…",
+                    Some("download"),
+                    Some("⌘E"),
+                    Act::OpenExport,
+                ),
+                (
+                    "Export all graphs…",
+                    Some("layers"),
+                    None,
+                    Act::ShowExportAll,
+                ),
+                (
+                    "Export worksheet CSV…",
+                    Some("table-2"),
+                    None,
+                    Act::ExportCsv,
+                ),
+                (
+                    "Export Python script…",
+                    Some("file-code"),
+                    None,
+                    Act::ExportScript,
+                ),
+                (
+                    "Export analysis bundle…",
+                    Some("database"),
+                    None,
+                    Act::ExportBundle,
+                ),
             ],
             MenuId::View => vec![
-                ("Figure workspace", Some("chart-spline"), Some("⌘1"), Act::Workspace(crate::Workspace::Figure)),
-                ("Worksheet workspace", Some("table-2"), Some("⌘2"), Act::Workspace(crate::Workspace::Worksheet)),
-                ("Explorer", Some("folder-tree"), Some("⌘3"), Act::Workspace(crate::Workspace::Explorer)),
-                ("Analysis", Some("flask-conical"), Some("⌘4"), Act::Workspace(crate::Workspace::Analysis)),
-                ("Console", Some("square-terminal"), Some("⌘5"), Act::Workspace(crate::Workspace::Console)),
-                ("Timeline", Some("git-branch"), Some("⌘6"), Act::Workspace(crate::Workspace::Timeline)),
+                (
+                    "Figure workspace",
+                    Some("chart-spline"),
+                    Some("⌘1"),
+                    Act::Workspace(crate::Workspace::Figure),
+                ),
+                (
+                    "Worksheet workspace",
+                    Some("table-2"),
+                    Some("⌘2"),
+                    Act::Workspace(crate::Workspace::Worksheet),
+                ),
+                (
+                    "Explorer",
+                    Some("folder-tree"),
+                    Some("⌘3"),
+                    Act::Workspace(crate::Workspace::Explorer),
+                ),
+                (
+                    "Analysis",
+                    Some("flask-conical"),
+                    Some("⌘4"),
+                    Act::Workspace(crate::Workspace::Analysis),
+                ),
+                (
+                    "Console",
+                    Some("square-terminal"),
+                    Some("⌘5"),
+                    Act::Workspace(crate::Workspace::Console),
+                ),
+                (
+                    "Timeline",
+                    Some("git-branch"),
+                    Some("⌘6"),
+                    Act::Workspace(crate::Workspace::Timeline),
+                ),
                 if self.light {
                     ("Dark chrome", None, None, Act::SetTheme(false))
                 } else {
                     ("Light chrome", None, None, Act::SetTheme(true))
                 },
-                ("Properties panel", Some("panel-right-close"), None, Act::ToggleInspector),
+                (
+                    "Properties panel",
+                    Some("panel-right-close"),
+                    None,
+                    Act::ToggleInspector,
+                ),
                 ("Data readout", Some("crosshair"), None, Act::ToggleReadout),
                 ("Plot grid", Some("grid-3x3"), None, Act::TogglePlotGrid),
-                ("Background grid", Some("layout-grid"), None, Act::ToggleBackgroundGrid),
+                (
+                    "Background grid",
+                    Some("layout-grid"),
+                    None,
+                    Act::ToggleBackgroundGrid,
+                ),
                 ("Welcome", Some("sparkles"), None, Act::ShowWelcome),
             ],
             MenuId::Tools => vec![
-                ("Digitize from image…", Some("scan-line"), None, Act::ShowDigitize),
+                (
+                    "Digitize from image…",
+                    Some("scan-line"),
+                    None,
+                    Act::ShowDigitize,
+                ),
                 ("Live data…", Some("activity"), None, Act::ShowLiveData),
-                ("Batch import…", Some("list-restart"), None, Act::ShowBatchImport),
-                ("Batch analysis…", Some("list-restart"), None, Act::ShowBatchAnalysis),
+                (
+                    "Batch import…",
+                    Some("list-restart"),
+                    None,
+                    Act::ShowBatchImport,
+                ),
+                (
+                    "Batch analysis…",
+                    Some("list-restart"),
+                    None,
+                    Act::ShowBatchAnalysis,
+                ),
                 ("Record macro", Some("circle-dot"), None, Act::RecordMacro),
-                ("Command palette…", Some("command"), Some("⌘K"), Act::ShowCommandPalette),
+                (
+                    "Command palette…",
+                    Some("command"),
+                    Some("⌘K"),
+                    Act::ShowCommandPalette,
+                ),
             ],
             MenuId::Help => vec![
-                ("Keyboard shortcuts", Some("command"), None, Act::ShowShortcuts),
+                (
+                    "Keyboard shortcuts",
+                    Some("command"),
+                    None,
+                    Act::ShowShortcuts,
+                ),
                 ("Documentation", Some("book-open"), None, Act::ShowDocs),
                 ("About GraphMatrix", Some("info"), None, Act::ShowAbout),
             ],
@@ -876,7 +1058,11 @@ impl GraphMatrixApp {
             .flex()
             .flex_row()
             .gap(px(14.0))
-            .child(render_export_preview(&self.export_ready_figure(), &self.snapshot.export, th))
+            .child(render_export_preview(
+                &self.export_ready_figure(),
+                &self.snapshot.export,
+                th,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -1007,9 +1193,18 @@ impl GraphMatrixApp {
             ));
 
         // Size inputs.
-        let width_focus = matches!(self.editing.as_ref().map(|e| &e.target), Some(crate::EditTarget::ExportWidth));
-        let height_focus = matches!(self.editing.as_ref().map(|e| &e.target), Some(crate::EditTarget::ExportHeight));
-        let resolution_focus = matches!(self.editing.as_ref().map(|e| &e.target), Some(crate::EditTarget::ExportResolution));
+        let width_focus = matches!(
+            self.editing.as_ref().map(|e| &e.target),
+            Some(crate::EditTarget::ExportWidth)
+        );
+        let height_focus = matches!(
+            self.editing.as_ref().map(|e| &e.target),
+            Some(crate::EditTarget::ExportHeight)
+        );
+        let resolution_focus = matches!(
+            self.editing.as_ref().map(|e| &e.target),
+            Some(crate::EditTarget::ExportResolution)
+        );
         let size_row = div()
             .h(px(48.0))
             .w_full()
@@ -1021,21 +1216,54 @@ impl GraphMatrixApp {
                     .id("export-width")
                     .cursor_pointer()
                     .on_click(on_ui(cx, "export.field:width"))
-                    .child(size_field("Width", &ex.width_mm, "mm", 150.0, th, if width_focus { Some(&self.text_input) } else { None })),
+                    .child(size_field(
+                        "Width",
+                        &ex.width_mm,
+                        "mm",
+                        150.0,
+                        th,
+                        if width_focus {
+                            Some(&self.text_input)
+                        } else {
+                            None
+                        },
+                    )),
             )
             .child(
                 div()
                     .id("export-height")
                     .cursor_pointer()
                     .on_click(on_ui(cx, "export.field:height"))
-                    .child(size_field("Height", &ex.height_mm, "mm", 150.0, th, if height_focus { Some(&self.text_input) } else { None })),
+                    .child(size_field(
+                        "Height",
+                        &ex.height_mm,
+                        "mm",
+                        150.0,
+                        th,
+                        if height_focus {
+                            Some(&self.text_input)
+                        } else {
+                            None
+                        },
+                    )),
             )
             .child(
                 div()
                     .id("export-resolution")
                     .cursor_pointer()
                     .on_click(on_ui(cx, "export.field:resolution"))
-                    .child(size_field("Resolution", &ex.resolution, "DPI", 150.0, th, if resolution_focus { Some(&self.text_input) } else { None })),
+                    .child(size_field(
+                        "Resolution",
+                        &ex.resolution,
+                        "DPI",
+                        150.0,
+                        th,
+                        if resolution_focus {
+                            Some(&self.text_input)
+                        } else {
+                            None
+                        },
+                    )),
             )
             .child(
                 div()
@@ -1156,19 +1384,24 @@ impl GraphMatrixApp {
                             .items_center()
                             .gap(px(6.0))
                             .child(icon("folder-open", 13.0, th.text_tertiary()))
-                            .child(if matches!(self.editing.as_ref().map(|e| &e.target), Some(crate::EditTarget::ExportSaveTo)) {
-                                gm_ui::active_input(&self.text_input, th, true, 10.5)
-                                    .into_any_element()
-                            } else {
-                                div()
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(10.5))
-                                    .text_color(th.text_primary())
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .child(ex.save_to.clone())
-                                    .into_any_element()
-                            }),
+                            .child(
+                                if matches!(
+                                    self.editing.as_ref().map(|e| &e.target),
+                                    Some(crate::EditTarget::ExportSaveTo)
+                                ) {
+                                    gm_ui::active_input(&self.text_input, th, true, 10.5)
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(10.5))
+                                        .text_color(th.text_primary())
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .child(ex.save_to.clone())
+                                        .into_any_element()
+                                },
+                            ),
                     )
                     .child(
                         div()
@@ -1341,7 +1574,11 @@ fn size_field(
                 .w_full()
                 .rounded(px(6.0))
                 .border_1()
-                .border_color(if input_state.is_some() { th.accent() } else { th.border_subtle() })
+                .border_color(if input_state.is_some() {
+                    th.accent()
+                } else {
+                    th.border_subtle()
+                })
                 .bg(th.bg_input())
                 .px(px(8.0))
                 .flex()
@@ -1415,11 +1652,7 @@ fn checkbox(
         )
 }
 
-fn render_export_preview(
-    fig: &gm_bridge::Figure,
-    ex: &gm_bridge::ExportDialog,
-    th: Theme,
-) -> Div {
+fn render_export_preview(fig: &gm_bridge::Figure, ex: &gm_bridge::ExportDialog, th: Theme) -> Div {
     let mut preview_fig = fig.clone();
     if let Ok(width) = ex.width_mm.parse::<f64>() {
         if width > 0.0 {
@@ -1594,12 +1827,7 @@ impl GraphMatrixApp {
                                     .into_any_element()
                             }),
                     )
-                    .child(
-                        div()
-                            .h(px(1.0))
-                            .w_full()
-                            .bg(th.border_subtle()),
-                    )
+                    .child(div().h(px(1.0)).w_full().bg(th.border_subtle()))
                     .child(
                         div()
                             .flex()
@@ -1742,8 +1970,13 @@ impl GraphMatrixApp {
                                     .on_click(on_ui(cx, format!("form.field:{i}")))
                                     .child({
                                         let value_el: AnyElement = if active {
-                                            gm_ui::active_input(&self.text_input, th, field.mono, 11.5)
-                                                .into_any_element()
+                                            gm_ui::active_input(
+                                                &self.text_input,
+                                                th,
+                                                field.mono,
+                                                11.5,
+                                            )
+                                            .into_any_element()
                                         } else {
                                             div()
                                                 .flex()
@@ -1964,11 +2197,7 @@ impl GraphMatrixApp {
                     let label = field.label.clone();
                     if label == "UI refresh rate (Hz)" {
                         let options = ["Native", "30", "60", "90"];
-                        let mut choices = div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(4.0));
+                        let mut choices = div().flex().flex_row().items_center().gap(px(4.0));
                         for (opt_idx, option) in options.iter().enumerate() {
                             let selected = field.value == *option;
                             choices = choices.child(
@@ -2125,8 +2354,14 @@ impl GraphMatrixApp {
                             .on_click(on_ui(cx, "modal.cancel")),
                     )
                     .child(
-                        button("prefs-save", "Save preferences", Some("check"), ButtonKind::Filled, th)
-                            .on_click(on_ui(cx, "modal.submit")),
+                        button(
+                            "prefs-save",
+                            "Save preferences",
+                            Some("check"),
+                            ButtonKind::Filled,
+                            th,
+                        )
+                        .on_click(on_ui(cx, "modal.submit")),
                     )
                     .into_any_element();
                 ("Preferences".to_string(), body, footer)
@@ -2231,7 +2466,6 @@ impl GraphMatrixApp {
             .into_any_element()
     }
 }
-
 
 impl GraphMatrixApp {
     pub(crate) fn render_context_overlay(
@@ -2412,9 +2646,7 @@ impl GraphMatrixApp {
             | crate::QuickTarget::YLabel => {
                 let (font_value, size_value) = match &qs.target {
                     crate::QuickTarget::Title => (fig.title_font.clone(), style.title_pt),
-                    crate::QuickTarget::Subtitle => {
-                        (fig.subtitle_font.clone(), style.subtitle_pt)
-                    }
+                    crate::QuickTarget::Subtitle => (fig.subtitle_font.clone(), style.subtitle_pt),
                     _ => (fig.label_font.clone(), style.label_pt),
                 };
                 panel = panel
@@ -2430,16 +2662,16 @@ impl GraphMatrixApp {
                         ),
                         th,
                     ))
-                    .child(qs_row(
-                        "Size",
-                        qs_size_control(cx, size_value, th),
-                        th,
-                    ));
+                    .child(qs_row("Size", qs_size_control(cx, size_value, th), th));
             }
             crate::QuickTarget::XTicks | crate::QuickTarget::YTicks => {
                 let is_x = matches!(qs.target, crate::QuickTarget::XTicks);
                 let count = if is_x {
-                    if fig.x_tick_count == 0 { 5 } else { fig.x_tick_count }
+                    if fig.x_tick_count == 0 {
+                        5
+                    } else {
+                        fig.x_tick_count
+                    }
                 } else if fig.y_tick_count == 0 {
                     4
                 } else {
@@ -2458,11 +2690,7 @@ impl GraphMatrixApp {
                         ),
                         th,
                     ))
-                    .child(qs_row(
-                        "Size",
-                        qs_size_control(cx, style.tick_pt, th),
-                        th,
-                    ))
+                    .child(qs_row("Size", qs_size_control(cx, style.tick_pt, th), th))
                     .child(qs_row(
                         "Major ticks",
                         qs_step_control(
@@ -2532,7 +2760,11 @@ impl GraphMatrixApp {
                         qs_button(
                             cx,
                             "quick-scale-toggle",
-                            if fig.x_scale == "Log" { "Log" } else { "Linear" },
+                            if fig.x_scale == "Log" {
+                                "Log"
+                            } else {
+                                "Linear"
+                            },
                             "quick.toggle_xscale",
                             fig.x_scale == "Log",
                             th,
@@ -2554,7 +2786,11 @@ impl GraphMatrixApp {
                             qs_button(
                                 cx,
                                 "quick-scale-toggle",
-                                if fig.y_scale == "Log" { "Log" } else { "Linear" },
+                                if fig.y_scale == "Log" {
+                                    "Log"
+                                } else {
+                                    "Linear"
+                                },
                                 "quick.toggle_yscale",
                                 fig.y_scale == "Log",
                                 th,
@@ -2586,7 +2822,11 @@ impl GraphMatrixApp {
                         qs_button(
                             cx,
                             "quick-xscale-toggle",
-                            if fig.x_scale == "Log" { "Log" } else { "Linear" },
+                            if fig.x_scale == "Log" {
+                                "Log"
+                            } else {
+                                "Linear"
+                            },
                             "quick.toggle_xscale",
                             fig.x_scale == "Log",
                             th,
@@ -2598,7 +2838,11 @@ impl GraphMatrixApp {
                         qs_button(
                             cx,
                             "quick-yscale-toggle",
-                            if fig.y_scale == "Log" { "Log" } else { "Linear" },
+                            if fig.y_scale == "Log" {
+                                "Log"
+                            } else {
+                                "Linear"
+                            },
                             "quick.toggle_yscale",
                             fig.y_scale == "Log",
                             th,
@@ -2754,19 +2998,18 @@ impl GraphMatrixApp {
                     }
                     panel = panel.child(menu);
                 }
-                panel = panel
-                    .child(qs_row(
-                        "Tick direction",
-                        qs_button(
-                            cx,
-                            "quick-tick-direction",
-                            tick_label,
-                            "quick.tick_menu",
-                            qs.tick_menu_open,
-                            th,
-                        ),
+                panel = panel.child(qs_row(
+                    "Tick direction",
+                    qs_button(
+                        cx,
+                        "quick-tick-direction",
+                        tick_label,
+                        "quick.tick_menu",
+                        qs.tick_menu_open,
                         th,
-                    ));
+                    ),
+                    th,
+                ));
                 if qs.tick_menu_open {
                     let mut menu = div()
                         .flex()
@@ -2778,11 +3021,7 @@ impl GraphMatrixApp {
                         .border_color(th.border_subtle())
                         .bg(th.bg_input())
                         .py(px(2.0));
-                    for (value, label) in [
-                        ("out", "Out"),
-                        ("in", "In"),
-                        ("inout", "Middle"),
-                    ] {
+                    for (value, label) in [("out", "Out"), ("in", "In"), ("inout", "Middle")] {
                         let active = tick_value == value;
                         menu = menu.child(
                             div()
@@ -2840,13 +3079,7 @@ impl GraphMatrixApp {
                             false,
                             th,
                         ));
-                    let line_sample = line_style_preview(
-                        &plot.line_style,
-                        color,
-                        52.0,
-                        14.0,
-                        2.0,
-                    );
+                    let line_sample = line_style_preview(&plot.line_style, color, 52.0, 14.0, 2.0);
                     let line_control = div()
                         .flex()
                         .flex_row()
@@ -3083,15 +3316,16 @@ impl GraphMatrixApp {
                         .border_color(th.border_strong()),
                 )
                 .child(
-                    div().flex_1().min_w(px(0.0)).child(
-                        gm_ui::input_box_with_state(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .child(gm_ui::input_box_with_state(
                             picker.hex.clone(),
                             th,
                             true,
                             true,
                             Some(&self.text_input),
-                        ),
-                    ),
+                        )),
                 )
                 .child(
                     div()
@@ -3123,7 +3357,12 @@ impl GraphMatrixApp {
                 .pb(px(2.0))
                 .child(micro_small("PRESETS", th.text_tertiary())),
         );
-        let mut presets = div().flex().flex_row().gap(px(6.0)).px(px(10.0)).pb(px(2.0));
+        let mut presets = div()
+            .flex()
+            .flex_row()
+            .gap(px(6.0))
+            .px(px(10.0))
+            .pb(px(2.0));
         for (i, color) in COLOR_PRESETS.iter().enumerate() {
             let selected = current_hex.eq_ignore_ascii_case(color);
             presets = presets.child(
@@ -3143,6 +3382,108 @@ impl GraphMatrixApp {
             );
         }
         panel = panel.child(presets);
+
+        if let crate::ColorTarget::Plot(plot_idx) = picker.target {
+            let opacity = fig
+                .plots
+                .get(plot_idx)
+                .map(|p| p.fill_opacity)
+                .unwrap_or(0.15)
+                .clamp(0.0, 1.0);
+            let opacity_pct = (opacity * 100.0).round() as u32;
+            let mut slider_segments = div()
+                .absolute()
+                .left(px(0.0))
+                .right(px(0.0))
+                .top(px(0.0))
+                .h(px(18.0))
+                .flex()
+                .flex_row()
+                .items_center();
+            for step in 0..=20u32 {
+                let pct_val = step * 5;
+                let value = pct_val as f64 / 100.0;
+                slider_segments = slider_segments.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "color-fill-opacity-step-{step}"
+                        )))
+                        .flex_1()
+                        .h(px(18.0))
+                        .cursor_pointer()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &gpui::MouseDownEvent, _window, cx| {
+                                this.begin_plot_fill_opacity(plot_idx, value, cx);
+                            }),
+                        )
+                        .on_mouse_move(cx.listener(
+                            move |this, _: &gpui::MouseMoveEvent, _window, cx| {
+                                if this.fill_opacity_drag {
+                                    this.set_plot_fill_opacity(plot_idx, value, cx);
+                                }
+                            },
+                        )),
+                );
+            }
+            panel = panel.child(
+                div()
+                    .px(px(10.0))
+                    .pt(px(6.0))
+                    .pb(px(2.0))
+                    .child(micro_small("AREA OPACITY", th.text_tertiary()))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .pt(px(2.0))
+                            .child(
+                                div()
+                                    .font_family(FONT_SANS)
+                                    .text_size(px(10.5))
+                                    .text_color(th.text_secondary())
+                                    .child("Fill opacity"),
+                            )
+                            .child(
+                                div()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(10.0))
+                                    .text_color(th.text_tertiary())
+                                    .child(format!("{opacity_pct}%")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(px(18.0))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(px(0.0))
+                                    .right(px(0.0))
+                                    .top(px(6.0))
+                                    .h(px(4.0))
+                                    .rounded(px(2.0))
+                                    .bg(th.bg_elevated()),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(relative((opacity * 0.94).clamp(0.0, 1.0) as f32))
+                                    .top(px(2.0))
+                                    .size(px(12.0))
+                                    .rounded_full()
+                                    .bg(th.accent())
+                                    .border_1()
+                                    .border_color(th.accent_border()),
+                            )
+                            .child(slider_segments),
+                    ),
+            );
+        }
 
         // Saved slots header + Save current toggle.
         panel = panel.child(
@@ -3194,15 +3535,15 @@ impl GraphMatrixApp {
 
         // 10 saveable slots, 2 rows of 5.
         for row in 0..2 {
-            let mut slot_row = div().flex().flex_row().gap(px(6.0)).px(px(10.0)).py(px(2.0));
+            let mut slot_row = div()
+                .flex()
+                .flex_row()
+                .gap(px(6.0))
+                .px(px(10.0))
+                .py(px(2.0));
             for col in 0..5 {
                 let idx = row * 5 + col;
-                let slot_color = self
-                    .prefs
-                    .color_slots
-                    .get(idx)
-                    .cloned()
-                    .unwrap_or_default();
+                let slot_color = self.prefs.color_slots.get(idx).cloned().unwrap_or_default();
                 let filled = !slot_color.trim().is_empty();
                 let mut slot = div()
                     .id(SharedString::from(format!("color-slot-{idx}")))
@@ -3352,15 +3693,16 @@ impl GraphMatrixApp {
                 ),
         );
         panel = panel.child(
-            div().px(px(10.0)).pb(px(4.0)).child(
-                gm_ui::input_box_with_state(
+            div()
+                .px(px(10.0))
+                .pb(px(4.0))
+                .child(gm_ui::input_box_with_state(
                     picker.query.clone(),
                     th,
                     true,
                     false,
                     Some(&self.text_input),
-                ),
-            ),
+                )),
         );
         let mut list = div()
             .id("font-picker-list")
@@ -3369,7 +3711,29 @@ impl GraphMatrixApp {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .on_scroll_wheel(cx.listener(|                this,                event: &gpui::ScrollWheelEvent,                _window,                cx| {                let Some(picker) = this.font_picker.as_ref() else {                    return;                };                let query = picker.query.trim().to_lowercase();                let count = this                    .available_fonts                    .iter()                    .filter(|name| query.is_empty() || name.to_lowercase().contains(&query))                    .count();                let max_scroll = count.saturating_sub(10);                let delta = match event.delta {                    gpui::ScrollDelta::Pixels(point) => point.y.to_f64() as f32 / 24.0,                    gpui::ScrollDelta::Lines(point) => point.y,                };                let next = (picker.scroll as f32 - delta).round() as i32;                if let Some(picker) = this.font_picker.as_mut() {                    picker.scroll = next.clamp(0, max_scroll as i32) as usize;                }                cx.notify();            }));
+            .on_scroll_wheel(
+                cx.listener(|this, event: &gpui::ScrollWheelEvent, _window, cx| {
+                    let Some(picker) = this.font_picker.as_ref() else {
+                        return;
+                    };
+                    let query = picker.query.trim().to_lowercase();
+                    let count = this
+                        .available_fonts
+                        .iter()
+                        .filter(|name| query.is_empty() || name.to_lowercase().contains(&query))
+                        .count();
+                    let max_scroll = count.saturating_sub(10);
+                    let delta = match event.delta {
+                        gpui::ScrollDelta::Pixels(point) => point.y.to_f64() as f32 / 24.0,
+                        gpui::ScrollDelta::Lines(point) => point.y,
+                    };
+                    let next = (picker.scroll as f32 - delta).round() as i32;
+                    if let Some(picker) = this.font_picker.as_mut() {
+                        picker.scroll = next.clamp(0, max_scroll as i32) as usize;
+                    }
+                    cx.notify();
+                }),
+            );
         if matches.is_empty() {
             list = list.child(
                 div()
@@ -3409,9 +3773,7 @@ impl GraphMatrixApp {
                             })
                             .child(name.clone()),
                     )
-                    .when(selected, |d| {
-                        d.child(icon("check", 12.0, th.accent_text()))
-                    }),
+                    .when(selected, |d| d.child(icon("check", 12.0, th.accent_text()))),
             );
         }
         panel = panel.child(list);
@@ -3516,7 +3878,12 @@ impl GraphMatrixApp {
                 ),
         );
         for row in 0..rows {
-            let mut row_el = div().flex().flex_row().gap(px(gap)).px(px(10.0)).py(px(3.0));
+            let mut row_el = div()
+                .flex()
+                .flex_row()
+                .gap(px(gap))
+                .px(px(10.0))
+                .py(px(3.0));
             for col in 0..cols {
                 let idx = row * cols + col;
                 let Some(token) = gm_figure::MARKER_TOKENS.get(idx).copied() else {
@@ -3843,11 +4210,7 @@ fn line_style_preview(
     .h(px(height))
 }
 
-fn qs_size_control(
-    cx: &mut gpui::Context<GraphMatrixApp>,
-    size: f32,
-    th: Theme,
-) -> Div {
+fn qs_size_control(cx: &mut gpui::Context<GraphMatrixApp>, size: f32, th: Theme) -> Div {
     div()
         .flex()
         .flex_row()
@@ -3871,12 +4234,5 @@ fn qs_size_control(
                 .text_color(th.text_primary())
                 .child(format!("{:.0} pt", size)),
         )
-        .child(qs_button(
-            cx,
-            "size-up",
-            "+",
-            "quick.size_up",
-            false,
-            th,
-        ))
+        .child(qs_button(cx, "size-up", "+", "quick.size_up", false, th))
 }

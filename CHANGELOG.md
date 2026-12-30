@@ -3,6 +3,32 @@
 All notable changes to GraphMatrix are documented here. Versions follow
 semantic versioning; pre-1.0 releases are alpha.
 
+## [0.0.4] — 2026-12-30
+
+### Added
+- **Native Rust GPUI desktop UI is now the default frontend** and the only
+  shipped GUI. `graphmatrix` launches the native `graphmatrix-gpui` binary.
+- **Bundled release packaging**: Linux AppImage and tarball plus `install.sh`
+  curl installer, Windows portable zip and Inno Setup `setup.exe` plus
+  `install.ps1`, and macOS DMG bundles. The frozen Qt-free Python sidecar
+  (`graphmatrix-bridge`) is discovered next to the UI executable.
+- **Area fill controls**: same bordered fill toggle in Layers & Plots and
+  Legend; right-click opens the plot color picker with an area-opacity slider.
+- **Configurable area opacity** (per plot, default 15%) persisted through the
+  bridge, project model, renders and exports.
+- **OriginLab import** for `.opj`, `.opju`, `.ogw`, `.ogg` and `.ogm` projects.
+- **Plot style picker** in the figure inspector and Graph menu for per-series
+  styles (line, scatter, line+symbol, bar, area, step, errorbar, color-mapped
+  scatter, heatmap, contour, 3D scatter, 3D surface).
+- **Scrollable inspector and sidebar** panels in the GPUI UI.
+
+### Changed
+- **Removed the legacy Python Qt/PySide6 GUI and the retired Python
+  `gpui-toolkit` UI modules** along with the `PySide6` and `pyqtgraph`
+  runtime dependencies.
+- Windows/macOS-aware config paths, sidecar discovery and bundled tool lookup.
+- Python package and Rust workspace version bumped to **0.0.4**.
+
 ## [0.0.3] — 2026-12-25
 
 ### Added

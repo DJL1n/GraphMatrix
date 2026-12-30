@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
@@ -28,7 +28,7 @@ fn python_candidates() -> Vec<String> {
         }
     }
     candidates.push("python3".into());
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         let home = PathBuf::from(home);
         let shim = home.join(".pyenv/shims/python3");
         if shim.exists() {
@@ -42,19 +42,54 @@ fn python_candidates() -> Vec<String> {
             versions.sort();
             versions.reverse();
             for version in versions {
-                let python = version.join("bin/python3");
-                if python.exists() {
-                    candidates.push(python.to_string_lossy().into_owned());
+                for rel in ["bin/python3", "python.exe"] {
+                    let python = version.join(rel);
+                    if python.exists() {
+                        candidates.push(python.to_string_lossy().into_owned());
+                    }
                 }
             }
         }
-        let venv = home.join(".venv/bin/python3");
-        if venv.exists() {
-            candidates.push(venv.to_string_lossy().into_owned());
+        for rel in [".venv/bin/python3", ".venv/Scripts/python.exe"] {
+            let venv = home.join(rel);
+            if venv.exists() {
+                candidates.push(venv.to_string_lossy().into_owned());
+            }
         }
     }
     candidates.push("python".into());
     candidates
+}
+
+/// Candidate paths for a bundled `graphmatrix-bridge` sidecar executable.
+fn bundled_bridge_candidates() -> Vec<PathBuf> {
+    let exe_name = if cfg!(windows) {
+        "graphmatrix-bridge.exe"
+    } else {
+        "graphmatrix-bridge"
+    };
+    let mut out = Vec::new();
+    if let Ok(explicit) = std::env::var("GRAPHMATRIX_BRIDGE") {
+        if !explicit.trim().is_empty() {
+            out.push(PathBuf::from(explicit));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            out.push(dir.join(exe_name));
+            out.push(dir.join("resources").join(exe_name));
+            out.push(dir.join("resources").join("bin").join(exe_name));
+            out.push(dir.join("bridge").join(exe_name));
+            if cfg!(target_os = "macos") {
+                out.push(dir.join("../Resources").join(exe_name));
+            }
+            out.push(dir.join("../lib/graphmatrix").join(exe_name));
+        }
+    }
+    if let Ok(resources) = std::env::var("GRAPHMATRIX_RESOURCE_DIR") {
+        out.push(Path::new(&resources).join(exe_name));
+    }
+    out
 }
 
 /// Prefer an interpreter that has the scientific stack (matplotlib/numpy);
@@ -75,26 +110,59 @@ fn pick_python() -> String {
     "python3".into()
 }
 
+fn configure_sidecar_command(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
 impl BridgeClient {
     /// Start the Python sidecar, resolving `graphmatrix.bridge` from the
     /// in-tree `src/` directory when running from a checkout.
     pub fn spawn() -> Result<Self, String> {
+        if let Some(sidecar) = bundled_bridge_candidates()
+            .into_iter()
+            .find(|path| path.is_file())
+        {
+            let mut cmd = Command::new(sidecar);
+            configure_sidecar_command(&mut cmd);
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::inherit());
+            let child = cmd.spawn().map_err(|e| format!("spawn bridge: {e}"))?;
+            return Self::attach(child);
+        }
+
         let python = pick_python();
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let src_dir = manifest_dir.join("../../src");
         let existing = std::env::var("PYTHONPATH").unwrap_or_default();
         let pythonpath = if src_dir.exists() {
-            format!("{}:{}", src_dir.display(), existing)
+            let mut paths = vec![src_dir];
+            paths.extend(std::env::split_paths(&existing));
+            std::env::join_paths(paths)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default()
         } else {
             existing
         };
         let mut cmd = Command::new(python);
+        configure_sidecar_command(&mut cmd);
         cmd.args(["-m", "graphmatrix.bridge"])
             .env("PYTHONPATH", pythonpath)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        let mut child = cmd.spawn().map_err(|e| format!("spawn bridge: {e}"))?;
+        let child = cmd.spawn().map_err(|e| format!("spawn bridge: {e}"))?;
+        Self::attach(child)
+    }
+
+    fn attach(mut child: Child) -> Result<Self, String> {
         let stdin = child.stdin.take().ok_or("bridge stdin unavailable")?;
         let mut stdout = child.stdout.take().ok_or("bridge stdout unavailable")?;
         let (tx, rx) = channel::<Value>();

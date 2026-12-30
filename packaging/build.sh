@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# Build a GraphMatrix bundle for the current platform with PyInstaller.
+# Build the native GPUI frontend and its bundled Python sidecar for this OS.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-echo "Installing build dependencies…"
+echo "Building native UI…"
+cargo build --release -p graphmatrix-gpui
+
+echo "Installing Python dependencies…"
 python -m pip install --upgrade pip >/dev/null
 python -m pip install -e ".[dev]" >/dev/null
 
-echo "Running tests…"
-QT_QPA_PLATFORM=offscreen python -m pytest -q
-
-echo "Building bundle…"
-python -m PyInstaller packaging/graphmatrix.spec --noconfirm --clean
+echo "Building Python bridge sidecar…"
+python -m PyInstaller packaging/bridge.spec --noconfirm --clean
 
 echo
-echo "Done. See dist/graphmatrix/ (or dist/GraphMatrix.app on macOS)."
+echo "Done. Binaries: target/release/graphmatrix-gpui and dist/graphmatrix-bridge/"

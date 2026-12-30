@@ -1092,7 +1092,8 @@
             -0.0472
           ]
         ],
-        "fill": true
+        "fill": true,
+        "fill_opacity": 0.15
       },
       {
         "name": "Reference",

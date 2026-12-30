@@ -1,12 +1,12 @@
 //! Virtualized worksheet workspace view (presentational components composed by
 //! the shell).
 
+use gm_ui::px;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Div, FontWeight, IntoElement, ParentElement, SharedString, Stateful, Styled, div,
     rgb,
 };
-use gm_ui::px;
 
 use gm_bridge::{Metric, Worksheet};
 use gm_ui::{
@@ -430,11 +430,7 @@ pub fn render_main_scrolled(
                     } else {
                         ""
                     };
-                    dispatch_left(
-                        &format!("ws.col_click:{index}:{mode}"),
-                        window,
-                        cx,
-                    );
+                    dispatch_left(&format!("ws.col_click:{index}:{mode}"), window, cx);
                     cx.stop_propagation();
                 })
                 .on_mouse_down(
@@ -546,11 +542,7 @@ pub fn render_main_scrolled(
                     } else {
                         ""
                     };
-                    dispatch_row_left(
-                        &format!("ws.row_click:{r}:{mode}"),
-                        window,
-                        cx,
-                    );
+                    dispatch_row_left(&format!("ws.row_click:{r}:{mode}"), window, cx);
                     cx.stop_propagation();
                 })
                 .on_mouse_down(
@@ -808,7 +800,11 @@ pub fn render_main_scrolled(
         .border_t_1()
         .border_color(th.border_subtle());
     for (i, name) in w.sheet_names.iter().enumerate() {
-        let active = i == w.sheet_names.iter().position(|s| s == &w.sheet).unwrap_or(0);
+        let active = i
+            == w.sheet_names
+                .iter()
+                .position(|s| s == &w.sheet)
+                .unwrap_or(0);
         tabs = tabs.child(
             div()
                 .id(SharedString::from(format!("ws-tab-{i}")))
@@ -831,12 +827,7 @@ pub fn render_main_scrolled(
                 .items_center()
                 .gap(px(5.0))
                 .child(icon("plus", 12.0, th.text_secondary()))
-                .child(one_line(
-                    "Add New sheet",
-                    11.0,
-                    500.0,
-                    th.text_secondary(),
-                )),
+                .child(one_line("Add New sheet", 11.0, 500.0, th.text_secondary())),
         )
         .child(
             div()
@@ -851,12 +842,7 @@ pub fn render_main_scrolled(
                 .items_center()
                 .gap(px(5.0))
                 .child(icon("book-open", 12.0, th.text_secondary()))
-                .child(one_line(
-                    "New book",
-                    11.0,
-                    500.0,
-                    th.text_secondary(),
-                )),
+                .child(one_line("New book", 11.0, 500.0, th.text_secondary())),
         )
         .child(div().flex_1())
         .child(
@@ -957,7 +943,11 @@ pub fn render_inspector_with_focus(
                             th,
                             focused_field == Some("name"),
                             false,
-                            if focused_field == Some("name") { input_state } else { None },
+                            if focused_field == Some("name") {
+                                input_state
+                            } else {
+                                None
+                            },
                         )),
                 ),
         )
@@ -1018,7 +1008,11 @@ pub fn render_inspector_with_focus(
                             th,
                             focused_field == Some("units"),
                             false,
-                            if focused_field == Some("units") { input_state } else { None },
+                            if focused_field == Some("units") {
+                                input_state
+                            } else {
+                                None
+                            },
                         )),
                 ),
         )
@@ -1109,7 +1103,11 @@ pub fn render_inspector_with_focus(
                             th,
                             focused_field == Some("comment"),
                             false,
-                            if focused_field == Some("comment") { input_state } else { None },
+                            if focused_field == Some("comment") {
+                                input_state
+                            } else {
+                                None
+                            },
                         )),
                 ),
         );
@@ -1191,187 +1189,242 @@ pub fn render_inspector_with_focus(
         )
         .child(
             div()
+                .id("ws-inspector-scroll")
                 .flex_1()
-                .px(px(14.0))
-                .pt(px(10.0))
-                .flex()
-                .flex_col()
-                .child(section_label("COLUMN"))
-                .child(form)
-                .child(div().h(px(8.0)))
-                .child(section_label("FORMULA"))
+                .min_h(px(0.0))
+                .w_full()
+                .overflow_y_scroll()
                 .child(
                     div()
-                        .id("ws-formula-display")
-                        .cursor_pointer()
-                        .on_click(click_action(dispatch, "ws.field:formula"))
-                        .rounded(px(6.0))
-                        .border_1()
-                        .border_color(th.border_subtle())
-                        .bg(th.bg_input())
-                        .px(px(10.0))
-                        .py(px(6.0))
-                        .font_family(FONT_MONO)
-                        .text_size(px(9.5))
-                        .line_height(px(13.0))
-                        .text_color(th.text_secondary())
-                        .child(p.formula_display.clone()),
-                )
-                .child(
-                    div()
+                        .px(px(14.0))
+                        .pt(px(10.0))
                         .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .py(px(4.0))
-                        .child(icon("sparkles", 12.0, th.text_tertiary()))
-                        .child(one_line(
-                            format!(
-                                "Sandboxed NumPy · broadcasts over A1:A{}",
-                                w.total_rows.max(1)
-                            ),
-                            10.0,
-                            400.0,
-                            th.text_tertiary(),
-                        )),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(6.0))
+                        .flex_col()
+                        .child(section_label("COLUMN"))
+                        .child(form)
+                        .child(div().h(px(8.0)))
+                        .child(section_label("FORMULA"))
                         .child(
                             div()
-                                .id("ws-formula-preview")
+                                .id("ws-formula-display")
                                 .cursor_pointer()
-                                .hover(move |s| s.bg(th.bg_hover()))
-                                .on_click(click_action(dispatch, "ws.formula.preview"))
-                                .h(px(28.0))
-                                .px(px(14.0))
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
+                                .on_click(click_action(dispatch, "ws.field:formula"))
                                 .rounded(px(6.0))
                                 .border_1()
                                 .border_color(th.border_subtle())
+                                .bg(th.bg_input())
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .font_family(FONT_MONO)
+                                .text_size(px(9.5))
+                                .line_height(px(13.0))
+                                .text_color(th.text_secondary())
+                                .child(p.formula_display.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(6.0))
+                                .py(px(4.0))
+                                .child(icon("sparkles", 12.0, th.text_tertiary()))
+                                .child(one_line(
+                                    format!(
+                                        "Sandboxed NumPy · broadcasts over A1:A{}",
+                                        w.total_rows.max(1)
+                                    ),
+                                    10.0,
+                                    400.0,
+                                    th.text_tertiary(),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .id("ws-formula-preview")
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(th.bg_hover()))
+                                        .on_click(click_action(dispatch, "ws.formula.preview"))
+                                        .h(px(28.0))
+                                        .px(px(14.0))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .rounded(px(6.0))
+                                        .border_1()
+                                        .border_color(th.border_subtle())
+                                        .font_family(FONT_SANS)
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight(500.0))
+                                        .text_color(th.text_primary())
+                                        .child(icon("play", 12.0, th.text_secondary()))
+                                        .child("Preview"),
+                                )
+                                .child(
+                                    div()
+                                        .id("ws-formula-commit")
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(th.accent_soft()))
+                                        .on_click(click_action(dispatch, "ws.formula.apply"))
+                                        .h(px(28.0))
+                                        .px(px(14.0))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .rounded(px(6.0))
+                                        .bg(th.accent_soft())
+                                        .border_1()
+                                        .border_color(th.accent_border())
+                                        .font_family(FONT_SANS)
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight(600.0))
+                                        .text_color(th.accent_text())
+                                        .child(icon("check", 13.0, th.accent_text()))
+                                        .child("Apply formula"),
+                                ),
+                        )
+                        .child(div().h(px(10.0)))
+                        .child(section_label("FILL VALUES"))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .child(fill_box(
+                                    "Start",
+                                    &p.fill_start,
+                                    th,
+                                    dispatch,
+                                    "ws.field:fill_start",
+                                    focused_field == Some("fill_start"),
+                                    input_state,
+                                ))
+                                .child(fill_box(
+                                    "Stop",
+                                    &p.fill_stop,
+                                    th,
+                                    dispatch,
+                                    "ws.field:fill_stop",
+                                    focused_field == Some("fill_stop"),
+                                    input_state,
+                                ))
+                                .child(fill_box(
+                                    "Step",
+                                    &p.fill_step,
+                                    th,
+                                    dispatch,
+                                    "ws.field:fill_step",
+                                    focused_field == Some("fill_step"),
+                                    input_state,
+                                )),
+                        )
+                        .child(
+                            div()
+                                .pt(px(4.0))
+                                .font_family(FONT_SANS)
+                                .text_size(px(9.5))
+                                .text_color(th.text_tertiary())
+                                .child(p.fill_preview.clone()),
+                        )
+                        .child(
+                            div()
+                                .id("ws-fill-column")
+                                .cursor_pointer()
+                                .hover(move |s| s.bg(th.bg_hover()))
+                                .on_click(click_action(dispatch, "ws.fill"))
+                                .mt(px(6.0))
+                                .h(px(28.0))
+                                .w_full()
+                                .rounded(px(6.0))
+                                .border_1()
+                                .border_color(th.border_subtle())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(6.0))
                                 .font_family(FONT_SANS)
                                 .text_size(px(11.5))
                                 .font_weight(FontWeight(500.0))
                                 .text_color(th.text_primary())
-                                .child(icon("play", 12.0, th.text_secondary()))
-                                .child("Preview"),
+                                .child(icon("paint-bucket", 13.0, th.text_secondary()))
+                                .child("Fill column"),
                         )
+                        .child(div().h(px(10.0)))
+                        .child(section_label("COLUMN ACTIONS"))
                         .child(
                             div()
-                                .id("ws-formula-commit")
+                                .flex()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .child(panel_action(
+                                    "arrow-left",
+                                    "Insert left",
+                                    th,
+                                    dispatch,
+                                    "ws.insert_col",
+                                ))
+                                .child(panel_action(
+                                    "arrow-right",
+                                    "Insert right",
+                                    th,
+                                    dispatch,
+                                    "ws.insert_col_right",
+                                )),
+                        )
+                        .child(div().h(px(6.0)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap(px(6.0))
+                                .child(panel_action(
+                                    "move",
+                                    "Move left",
+                                    th,
+                                    dispatch,
+                                    "ws.move_col_left",
+                                ))
+                                .child(panel_action(
+                                    "move",
+                                    "Move right",
+                                    th,
+                                    dispatch,
+                                    "ws.move_col_right",
+                                )),
+                        )
+                        .child(div().h(px(6.0)))
+                        .child(
+                            div()
+                                .id("ws-delete-column")
                                 .cursor_pointer()
-                                .hover(move |s| s.bg(th.accent_soft()))
-                                .on_click(click_action(dispatch, "ws.formula.apply"))
+                                .hover(move |s| s.bg(th.danger_soft()))
+                                .on_click(click_action(dispatch, "ws.delete_col"))
                                 .h(px(28.0))
-                                .px(px(14.0))
+                                .w_full()
+                                .rounded(px(6.0))
+                                .bg(th.danger_soft())
+                                .border_1()
+                                .border_color(th.danger())
                                 .flex()
                                 .items_center()
+                                .justify_center()
                                 .gap(px(6.0))
-                                .rounded(px(6.0))
-                                .bg(th.accent_soft())
-                                .border_1()
-                                .border_color(th.accent_border())
                                 .font_family(FONT_SANS)
                                 .text_size(px(11.5))
-                                .font_weight(FontWeight(600.0))
-                                .text_color(th.accent_text())
-                                .child(icon("check", 13.0, th.accent_text()))
-                                .child("Apply formula"),
-                        ),
-                )
-                .child(div().h(px(10.0)))
-                .child(section_label("FILL VALUES"))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(6.0))
-                        .child(fill_box("Start", &p.fill_start, th, dispatch, "ws.field:fill_start", focused_field == Some("fill_start"), input_state))
-                        .child(fill_box("Stop", &p.fill_stop, th, dispatch, "ws.field:fill_stop", focused_field == Some("fill_stop"), input_state))
-                        .child(fill_box("Step", &p.fill_step, th, dispatch, "ws.field:fill_step", focused_field == Some("fill_step"), input_state))
-                )
-                .child(
-                    div()
-                        .pt(px(4.0))
-                        .font_family(FONT_SANS)
-                        .text_size(px(9.5))
-                        .text_color(th.text_tertiary())
-                        .child(p.fill_preview.clone()),
-                )
-                .child(
-                    div()
-                        .id("ws-fill-column")
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(th.bg_hover()))
-                        .on_click(click_action(dispatch, "ws.fill"))
-                        .mt(px(6.0))
-                        .h(px(28.0))
-                        .w_full()
-                        .rounded(px(6.0))
-                        .border_1()
-                        .border_color(th.border_subtle())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(6.0))
-                        .font_family(FONT_SANS)
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight(500.0))
-                        .text_color(th.text_primary())
-                        .child(icon("paint-bucket", 13.0, th.text_secondary()))
-                        .child("Fill column"),
-                )
-                .child(div().h(px(10.0)))
-                .child(section_label("COLUMN ACTIONS"))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(6.0))
-                        .child(panel_action("arrow-left", "Insert left", th, dispatch, "ws.insert_col"))
-                        .child(panel_action("arrow-right", "Insert right", th, dispatch, "ws.insert_col_right")),
-                )
-                .child(div().h(px(6.0)))
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(6.0))
-                        .child(panel_action("move", "Move left", th, dispatch, "ws.move_col_left"))
-                        .child(panel_action("move", "Move right", th, dispatch, "ws.move_col_right")),
-                )
-                .child(div().h(px(6.0)))
-                .child(
-                    div()
-                        .id("ws-delete-column")
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(th.danger_soft()))
-                        .on_click(click_action(dispatch, "ws.delete_col"))
-                        .h(px(28.0))
-                        .w_full()
-                        .rounded(px(6.0))
-                        .bg(th.danger_soft())
-                        .border_1()
-                        .border_color(th.danger())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(px(6.0))
-                        .font_family(FONT_SANS)
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight(500.0))
-                        .text_color(th.danger())
-                        .child(icon("trash-2", 13.0, th.danger()))
-                        .child("Delete column"),
-                )
-                .child(div().h(px(10.0)))
-                .child(section_label("SUMMARY"))
-                .child(summary),
+                                .font_weight(FontWeight(500.0))
+                                .text_color(th.danger())
+                                .child(icon("trash-2", 13.0, th.danger()))
+                                .child("Delete column"),
+                        )
+                        .child(div().h(px(10.0)))
+                        .child(section_label("SUMMARY"))
+                        .child(summary),
+                ),
         )
 }
 
@@ -1392,7 +1445,11 @@ fn fill_box(
         .h(px(38.0))
         .rounded(px(6.0))
         .border_1()
-        .border_color(if focused { th.accent() } else { th.border_subtle() })
+        .border_color(if focused {
+            th.accent()
+        } else {
+            th.border_subtle()
+        })
         .bg(th.bg_input())
         .px(px(8.0))
         .flex()

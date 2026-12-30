@@ -81,49 +81,54 @@ fn column_letter(idx: usize) -> String {
 }
 
 
+pub(crate) fn home_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from)
+}
+
+fn config_dir() -> Option<std::path::PathBuf> {
+    if let Some(config) = std::env::var_os("XDG_CONFIG_HOME") {
+        if !config.is_empty() {
+            return Some(std::path::PathBuf::from(config));
+        }
+    }
+    if cfg!(windows) {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            return Some(std::path::PathBuf::from(appdata));
+        }
+    }
+    home_dir().map(|home| home.join(".config"))
+}
+
 fn expand_home(path: &str) -> String {
-    if let Some(rest) = path.strip_prefix("~/") {
-        if let Ok(home) = std::env::var("HOME") {
-            return format!("{home}/{rest}");
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        if let Some(home) = home_dir() {
+            return home.join(rest).to_string_lossy().into_owned();
         }
     }
     path.to_string()
 }
 
 pub(crate) fn recent_store_path() -> Option<std::path::PathBuf> {
-    let home = std::env::var("HOME").ok()?;
     Some(
-        std::path::PathBuf::from(home)
-            .join(".config")
+        config_dir()?
             .join("graphmatrix")
             .join("recent.json"),
     )
 }
 
 pub(crate) fn preferences_store_path() -> Option<std::path::PathBuf> {
-    let home = std::env::var("HOME").ok()?;
     Some(
-        std::path::PathBuf::from(home)
-            .join(".config")
+        config_dir()?
             .join("graphmatrix")
             .join("preferences.json"),
     )
 }
 
 pub(crate) fn shortcuts_store_path() -> Option<std::path::PathBuf> {
-    if let Ok(config) = std::env::var("XDG_CONFIG_HOME") {
-        if !config.trim().is_empty() {
-            return Some(
-                std::path::PathBuf::from(config)
-                    .join("graphmatrix")
-                    .join("shortcuts.json"),
-            );
-        }
-    }
-    let home = std::env::var("HOME").ok()?;
     Some(
-        std::path::PathBuf::from(home)
-            .join(".config")
+        config_dir()?
             .join("graphmatrix")
             .join("shortcuts.json"),
     )
@@ -764,7 +769,9 @@ impl GraphMatrixApp {
     }
 
     pub(crate) fn save_project_as(&mut self, cx: &mut Context<Self>) {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        let home = home_dir()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| ".".into());
         let current = self.snapshot.project.path.trim();
         let (directory, suggested_name) = if !current.is_empty()
             && !std::path::Path::new(current).starts_with(std::env::temp_dir())
@@ -808,7 +815,9 @@ impl GraphMatrixApp {
     }
 
     pub(crate) fn open_save_project_as_form(&mut self, _cx: &mut Context<Self>) {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        let home = home_dir()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| ".".into());
         let current = self.snapshot.project.path.trim();
         let default_path = if !current.is_empty()
             && !std::path::Path::new(current).starts_with(std::env::temp_dir())

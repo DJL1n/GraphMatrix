@@ -84,10 +84,32 @@ fn tool_path(env: &str, names: &[&str]) -> Option<PathBuf> {
             return Some(path);
         }
     }
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
     for name in names {
         let direct = PathBuf::from(name);
         if direct.is_absolute() && direct.exists() {
             return Some(direct);
+        }
+        if let Some(dir) = &exe_dir {
+            for base in [
+                dir.clone(),
+                dir.join("resources"),
+                dir.join("resources").join("bin"),
+                dir.join("bin"),
+            ] {
+                let candidate = base.join(name);
+                if candidate.exists() {
+                    return Some(candidate);
+                }
+            }
+            if cfg!(target_os = "macos") {
+                let candidate = dir.join("../Resources").join(name);
+                if candidate.exists() {
+                    return Some(candidate);
+                }
+            }
         }
         if let Ok(path_var) = std::env::var("PATH") {
             for dir in std::env::split_paths(&path_var) {
@@ -97,10 +119,13 @@ fn tool_path(env: &str, names: &[&str]) -> Option<PathBuf> {
                 }
             }
         }
-        if let Some(home) = std::env::var_os("HOME") {
-            let candidate = PathBuf::from(home).join(".cargo/bin").join(name);
-            if candidate.exists() {
-                return Some(candidate);
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+        if let Some(home) = home {
+            for rel in [".cargo/bin", ".local/bin"] {
+                let candidate = PathBuf::from(&home).join(rel).join(name);
+                if candidate.exists() {
+                    return Some(candidate);
+                }
             }
         }
     }

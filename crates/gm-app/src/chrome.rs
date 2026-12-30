@@ -1,12 +1,12 @@
 //! Window chrome: menu bar, context toolbar, navigation sidebar, workspace
 //! composition and status bar.
 
+use gm_ui::px;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClickEvent, Div, FontWeight, IntoElement, ParentElement, SharedString, Stateful,
     Styled, Window, div,
 };
-use gm_ui::px;
 
 use gm_ui::{
     BadgeTone, ButtonKind, FONT_MONO, FONT_SANS, Theme, badge, button, icon, kbd, micro,
@@ -32,10 +32,12 @@ pub(crate) fn on_ui(
     action: impl Into<String>,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static {
     let action = action.into();
-    cx.listener(move |this: &mut GraphMatrixApp, _: &ClickEvent, window, cx| {
-        this.handle_ui_action(&action, window, cx);
-        cx.stop_propagation();
-    })
+    cx.listener(
+        move |this: &mut GraphMatrixApp, _: &ClickEvent, window, cx| {
+            this.handle_ui_action(&action, window, cx);
+            cx.stop_propagation();
+        },
+    )
 }
 
 pub(crate) fn on_ui_at(
@@ -43,14 +45,16 @@ pub(crate) fn on_ui_at(
     action: impl Into<String>,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static {
     let action = action.into();
-    cx.listener(move |this: &mut GraphMatrixApp, event: &ClickEvent, window, cx| {
-        let pos = event.position();
-        let scale = gm_ui::ui_scale();
-        let x = pos.x.to_f64() as f32 / scale;
-        let y = pos.y.to_f64() as f32 / scale;
-        this.handle_ui_action_at(&action, Some((x, y)), window, cx);
-        cx.stop_propagation();
-    })
+    cx.listener(
+        move |this: &mut GraphMatrixApp, event: &ClickEvent, window, cx| {
+            let pos = event.position();
+            let scale = gm_ui::ui_scale();
+            let x = pos.x.to_f64() as f32 / scale;
+            let y = pos.y.to_f64() as f32 / scale;
+            this.handle_ui_action_at(&action, Some((x, y)), window, cx);
+            cx.stop_propagation();
+        },
+    )
 }
 
 pub(crate) fn icon_btn(
@@ -256,23 +260,9 @@ impl GraphMatrixApp {
 
     fn render_figure_toolbar(&self, cx: &mut gpui::Context<Self>, th: Theme) -> Vec<AnyElement> {
         let mut items: Vec<AnyElement> = Vec::new();
-        items.push(
-            icon_btn(
-                cx,
-                "fig-save",
-                "save",
-                th,
-                Act::SaveProject,
-                true,
-            )
-            .into_any_element(),
-        );
-        items.push(
-            icon_btn(cx, "fig-undo", "undo-2", th, Act::Undo, true).into_any_element(),
-        );
-        items.push(
-            icon_btn(cx, "fig-redo", "redo-2", th, Act::Redo, true).into_any_element(),
-        );
+        items.push(icon_btn(cx, "fig-save", "save", th, Act::SaveProject, true).into_any_element());
+        items.push(icon_btn(cx, "fig-undo", "undo-2", th, Act::Undo, true).into_any_element());
+        items.push(icon_btn(cx, "fig-redo", "redo-2", th, Act::Redo, true).into_any_element());
         items.push(vline(20.0, th.border_subtle()).into_any_element());
         for (tool, label, icon_name) in [
             (Tool::Select, "Select", "mouse-pointer-2"),
@@ -483,42 +473,34 @@ impl GraphMatrixApp {
             }
             Workspace::Worksheet => {
                 items.push(
-                    icon_btn(
-                        cx,
-                        "ws-save",
-                        "save",
-                        th,
-                        Act::SaveProject,
-                        true,
-                    )
-                    .into_any_element(),
+                    icon_btn(cx, "ws-save", "save", th, Act::SaveProject, true).into_any_element(),
                 );
                 items.push(
-                    icon_btn(cx, "ws-undo", "undo-2", th, Act::Undo, true)
-                        .into_any_element(),
+                    icon_btn(cx, "ws-undo", "undo-2", th, Act::Undo, true).into_any_element(),
                 );
                 items.push(
-                    icon_btn(cx, "ws-redo", "redo-2", th, Act::Redo, true)
-                        .into_any_element(),
+                    icon_btn(cx, "ws-redo", "redo-2", th, Act::Redo, true).into_any_element(),
                 );
                 items.push(vline(20.0, th.border_subtle()).into_any_element());
                 for (id, label, icon_name, act) in [
                     ("ws-add-row", "Add row", "plus", Act::WorksheetAddRow),
-                    ("ws-add-col", "Add column", "columns-3", Act::WorksheetAddColumn),
-                    ("ws-insert-row", "Insert row", "rows-3", Act::WorksheetInsertRow),
+                    (
+                        "ws-add-col",
+                        "Add column",
+                        "columns-3",
+                        Act::WorksheetAddColumn,
+                    ),
+                    (
+                        "ws-insert-row",
+                        "Insert row",
+                        "rows-3",
+                        Act::WorksheetInsertRow,
+                    ),
                     ("ws-delete", "Delete", "trash-2", Act::WorksheetDeleteRow),
                 ] {
                     items.push(
-                        tool_btn(
-                            cx,
-                            id,
-                            label,
-                            Some(icon_name),
-                            ButtonKind::Ghost,
-                            th,
-                            act,
-                        )
-                        .into_any_element(),
+                        tool_btn(cx, id, label, Some(icon_name), ButtonKind::Ghost, th, act)
+                            .into_any_element(),
                     );
                 }
                 items.push(vline(20.0, th.border_subtle()).into_any_element());
@@ -574,23 +556,13 @@ impl GraphMatrixApp {
             }
             Workspace::Explorer => {
                 items.push(
-                    icon_btn(
-                        cx,
-                        "exp-save",
-                        "save",
-                        th,
-                        Act::SaveProject,
-                        true,
-                    )
-                    .into_any_element(),
+                    icon_btn(cx, "exp-save", "save", th, Act::SaveProject, true).into_any_element(),
                 );
                 items.push(
-                    icon_btn(cx, "exp-undo", "undo-2", th, Act::Undo, true)
-                        .into_any_element(),
+                    icon_btn(cx, "exp-undo", "undo-2", th, Act::Undo, true).into_any_element(),
                 );
                 items.push(
-                    icon_btn(cx, "exp-redo", "redo-2", th, Act::Redo, true)
-                        .into_any_element(),
+                    icon_btn(cx, "exp-redo", "redo-2", th, Act::Redo, true).into_any_element(),
                 );
                 items.push(vline(20.0, th.border_subtle()).into_any_element());
                 items.push(
@@ -682,23 +654,13 @@ impl GraphMatrixApp {
             }
             Workspace::Analysis => {
                 items.push(
-                    icon_btn(
-                        cx,
-                        "ana-save",
-                        "save",
-                        th,
-                        Act::SaveProject,
-                        true,
-                    )
-                    .into_any_element(),
+                    icon_btn(cx, "ana-save", "save", th, Act::SaveProject, true).into_any_element(),
                 );
                 items.push(
-                    icon_btn(cx, "ana-undo", "undo-2", th, Act::Undo, true)
-                        .into_any_element(),
+                    icon_btn(cx, "ana-undo", "undo-2", th, Act::Undo, true).into_any_element(),
                 );
                 items.push(
-                    icon_btn(cx, "ana-redo", "redo-2", th, Act::Redo, true)
-                        .into_any_element(),
+                    icon_btn(cx, "ana-redo", "redo-2", th, Act::Redo, true).into_any_element(),
                 );
                 items.push(vline(20.0, th.border_subtle()).into_any_element());
                 items.push(
@@ -790,15 +752,7 @@ impl GraphMatrixApp {
             }
             Workspace::Console => {
                 items.push(
-                    icon_btn(
-                        cx,
-                        "con-save",
-                        "save",
-                        th,
-                        Act::SaveProject,
-                        true,
-                    )
-                    .into_any_element(),
+                    icon_btn(cx, "con-save", "save", th, Act::SaveProject, true).into_any_element(),
                 );
                 items.push(
                     icon_btn(
@@ -908,29 +862,24 @@ impl GraphMatrixApp {
                         .gap(px(6.0))
                         .flex_none()
                         .child(icon("square-terminal", 12.0, th.text_tertiary()))
-                        .child(one_line(self.snapshot.console.session.interpreter.clone(), 10.0, 400.0, th.text_secondary()))
+                        .child(one_line(
+                            self.snapshot.console.session.interpreter.clone(),
+                            10.0,
+                            400.0,
+                            th.text_secondary(),
+                        ))
                         .into_any_element(),
                 );
             }
             Workspace::Timeline => {
                 items.push(
-                    icon_btn(
-                        cx,
-                        "tl-save",
-                        "save",
-                        th,
-                        Act::SaveProject,
-                        true,
-                    )
-                    .into_any_element(),
+                    icon_btn(cx, "tl-save", "save", th, Act::SaveProject, true).into_any_element(),
                 );
                 items.push(
-                    icon_btn(cx, "tl-undo", "undo-2", th, Act::Undo, true)
-                        .into_any_element(),
+                    icon_btn(cx, "tl-undo", "undo-2", th, Act::Undo, true).into_any_element(),
                 );
                 items.push(
-                    icon_btn(cx, "tl-redo", "redo-2", th, Act::Redo, true)
-                        .into_any_element(),
+                    icon_btn(cx, "tl-redo", "redo-2", th, Act::Redo, true).into_any_element(),
                 );
                 items.push(vline(20.0, th.border_subtle()).into_any_element());
                 items.push(
@@ -999,7 +948,12 @@ impl GraphMatrixApp {
                         .cursor_pointer()
                         .on_click(on_ui(cx, "tl.branch"))
                         .child(icon("git-branch", 13.0, th.text_secondary()))
-                        .child(one_line(self.snapshot.timeline.branch.clone(), 11.5, 500.0, th.text_primary()))
+                        .child(one_line(
+                            self.snapshot.timeline.branch.clone(),
+                            11.5,
+                            500.0,
+                            th.text_primary(),
+                        ))
                         .child(icon("chevron-down", 12.0, th.text_tertiary()))
                         .into_any_element(),
                 );
@@ -1032,10 +986,7 @@ impl GraphMatrixApp {
                 )
                 .into_any_element(),
             );
-        } else if matches!(
-            self.workspace,
-            Workspace::Console | Workspace::Timeline
-        ) {
+        } else if matches!(self.workspace, Workspace::Console | Workspace::Timeline) {
             items.push(div().flex_1().into_any_element());
         }
         if !(self.workspace == Workspace::Analysis) {
@@ -1124,58 +1075,61 @@ impl GraphMatrixApp {
             );
 
         if !self.recent_projects.is_empty() {
-            col = col.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.0))
-                    .pt(px(14.0))
-                    .child(micro("RECENT PROJECTS", th.text_tertiary()))
-                    .children(self.recent_projects.iter().take(5).enumerate().map(|(i, path)| {
-                        let name = std::path::Path::new(path)
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or(path.as_str())
-                            .to_string();
-                        let path_clone = path.clone();
-                        div()
-                            .id(SharedString::from(format!("welcome-recent-{i}")))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(th.bg_hover()))
-                            .on_click(on(cx, Act::OpenRecent(i)))
-                            .h(px(34.0))
-                            .px(px(10.0))
-                            .rounded(px(6.0))
-                            .border_1()
-                            .border_color(th.border_subtle())
-                            .bg(th.bg_card())
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(icon("chart-spline", 14.0, th.accent_text()))
-                            .child(
+            col =
+                col.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
+                        .pt(px(14.0))
+                        .child(micro("RECENT PROJECTS", th.text_tertiary()))
+                        .children(self.recent_projects.iter().take(5).enumerate().map(
+                            |(i, path)| {
+                                let name = std::path::Path::new(path)
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or(path.as_str())
+                                    .to_string();
+                                let path_clone = path.clone();
                                 div()
-                                    .flex_1()
-                                    .min_w(px(0.0))
-                                    .font_family(FONT_SANS)
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight(600.0))
-                                    .text_color(th.text_primary())
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .child(name),
-                            )
-                            .child(
-                                div()
-                                    .font_family(FONT_MONO)
-                                    .text_size(px(9.5))
-                                    .text_color(th.text_tertiary())
-                                    .child(path_clone),
-                            )
-                            .into_any_element()
-                    })),
-            );
+                                    .id(SharedString::from(format!("welcome-recent-{i}")))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(th.bg_hover()))
+                                    .on_click(on(cx, Act::OpenRecent(i)))
+                                    .h(px(34.0))
+                                    .px(px(10.0))
+                                    .rounded(px(6.0))
+                                    .border_1()
+                                    .border_color(th.border_subtle())
+                                    .bg(th.bg_card())
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(icon("chart-spline", 14.0, th.accent_text()))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w(px(0.0))
+                                            .font_family(FONT_SANS)
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight(600.0))
+                                            .text_color(th.text_primary())
+                                            .whitespace_nowrap()
+                                            .overflow_hidden()
+                                            .child(name),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_family(FONT_MONO)
+                                            .text_size(px(9.5))
+                                            .text_color(th.text_tertiary())
+                                            .child(path_clone),
+                                    )
+                                    .into_any_element()
+                            },
+                        )),
+                );
         }
 
         let shortcuts = [
@@ -1600,15 +1554,28 @@ impl GraphMatrixApp {
                     .items_center()
                     .child(micro("WORKSPACE", th.text_tertiary())),
             )
-            .child(div().h(px(214.0)).flex_none().child(nav))
-            .child(divider)
-            .child(project_label)
-            .child(graphs_label)
-            .child(graphs)
-            .child(sheets_label)
-            .child(sheets)
-            .child(div().flex_1())
-            .child(live_card)
+            .child(
+                div()
+                    .id("sidebar-scroll")
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .w_full()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w_full()
+                            .child(div().h(px(214.0)).flex_none().child(nav))
+                            .child(divider)
+                            .child(project_label)
+                            .child(graphs_label)
+                            .child(graphs)
+                            .child(sheets_label)
+                            .child(sheets)
+                            .child(live_card),
+                    ),
+            )
     }
 
     pub(crate) fn render_workspace(
@@ -1622,70 +1589,73 @@ impl GraphMatrixApp {
             self.render_welcome_page(cx).into_any_element()
         } else {
             match self.workspace {
-            Workspace::Figure => self.render_figure_workspace(cx),
-            Workspace::Worksheet => self.render_worksheet_workspace(cx),
-            Workspace::Explorer => self.render_explorer_workspace(cx),
-            Workspace::Analysis => {
-                let view = cx.entity().downgrade();
-                let dispatch: gm_ui::ActionDispatch = std::rc::Rc::new(move |id, window, cx| {
-                    view.update(cx, |this, cx| {
-                        this.handle_ui_action(id, window, cx);
-                    })
-                    .ok();
-                });
-                let focused_param = match self.editing.as_ref().map(|e| &e.target) {
-                    Some(crate::EditTarget::AnalysisParam(i)) => Some(*i),
-                    _ => None,
-                };
-                gm_analysis::render_with_focus(
-                    &self.snapshot.analysis,
-                    th,
-                    &dispatch,
-                    focused_param,
-                    Some(&self.text_input),
-                )
-                .into_any_element()
-            }
-            Workspace::Console => {
-                let view = cx.entity().downgrade();
-                let dispatch: gm_ui::ActionDispatch = std::rc::Rc::new(move |id, window, cx| {
-                    view.update(cx, |this, cx| {
-                        this.handle_ui_action(id, window, cx);
-                    })
-                    .ok();
-                });
-                let target = self.editing.as_ref().map(|e| &e.target);
-                gm_console::render_with_focus(
-                    &self.snapshot.console,
-                    th,
-                    &dispatch,
-                    &self.console_filter,
-                    target == Some(&crate::EditTarget::ConsoleFilter),
-                    target == Some(&crate::EditTarget::ConsoleInput),
-                    Some(&self.text_input),
-                )
-                .into_any_element()
-            }
-            Workspace::Timeline => {
-                let view = cx.entity().downgrade();
-                let dispatch: gm_ui::ActionDispatch = std::rc::Rc::new(move |id, window, cx| {
-                    view.update(cx, |this, cx| {
-                        this.handle_ui_action(id, window, cx);
-                    })
-                    .ok();
-                });
-                let filter_focused = self.editing.as_ref().map(|e| &e.target)
-                    == Some(&crate::EditTarget::TimelineFilter);
-                gm_timeline::render_with_focus(
-                    &self.snapshot.timeline,
-                    th,
-                    &dispatch,
-                    &self.timeline_filter,
-                    filter_focused,
-                    Some(&self.text_input),
-                )
-                .into_any_element()
-            }
+                Workspace::Figure => self.render_figure_workspace(cx),
+                Workspace::Worksheet => self.render_worksheet_workspace(cx),
+                Workspace::Explorer => self.render_explorer_workspace(cx),
+                Workspace::Analysis => {
+                    let view = cx.entity().downgrade();
+                    let dispatch: gm_ui::ActionDispatch =
+                        std::rc::Rc::new(move |id, window, cx| {
+                            view.update(cx, |this, cx| {
+                                this.handle_ui_action(id, window, cx);
+                            })
+                            .ok();
+                        });
+                    let focused_param = match self.editing.as_ref().map(|e| &e.target) {
+                        Some(crate::EditTarget::AnalysisParam(i)) => Some(*i),
+                        _ => None,
+                    };
+                    gm_analysis::render_with_focus(
+                        &self.snapshot.analysis,
+                        th,
+                        &dispatch,
+                        focused_param,
+                        Some(&self.text_input),
+                    )
+                    .into_any_element()
+                }
+                Workspace::Console => {
+                    let view = cx.entity().downgrade();
+                    let dispatch: gm_ui::ActionDispatch =
+                        std::rc::Rc::new(move |id, window, cx| {
+                            view.update(cx, |this, cx| {
+                                this.handle_ui_action(id, window, cx);
+                            })
+                            .ok();
+                        });
+                    let target = self.editing.as_ref().map(|e| &e.target);
+                    gm_console::render_with_focus(
+                        &self.snapshot.console,
+                        th,
+                        &dispatch,
+                        &self.console_filter,
+                        target == Some(&crate::EditTarget::ConsoleFilter),
+                        target == Some(&crate::EditTarget::ConsoleInput),
+                        Some(&self.text_input),
+                    )
+                    .into_any_element()
+                }
+                Workspace::Timeline => {
+                    let view = cx.entity().downgrade();
+                    let dispatch: gm_ui::ActionDispatch =
+                        std::rc::Rc::new(move |id, window, cx| {
+                            view.update(cx, |this, cx| {
+                                this.handle_ui_action(id, window, cx);
+                            })
+                            .ok();
+                        });
+                    let filter_focused = self.editing.as_ref().map(|e| &e.target)
+                        == Some(&crate::EditTarget::TimelineFilter);
+                    gm_timeline::render_with_focus(
+                        &self.snapshot.timeline,
+                        th,
+                        &dispatch,
+                        &self.timeline_filter,
+                        filter_focused,
+                        Some(&self.text_input),
+                    )
+                    .into_any_element()
+                }
             }
         };
         div()
@@ -1721,7 +1691,11 @@ impl GraphMatrixApp {
             }))
             .rounded(px(9.0))
             .border_1()
-            .border_color(if is_error { th.danger() } else { th.border_strong() })
+            .border_color(if is_error {
+                th.danger()
+            } else {
+                th.border_strong()
+            })
             .bg(th.bg_popover())
             .shadow_lg()
             .px(px(12.0))
@@ -1730,17 +1704,20 @@ impl GraphMatrixApp {
             .flex_row()
             .items_center()
             .gap(px(8.0))
-            .child(
-                div()
-                    .size(px(7.0))
-                    .rounded_full()
-                    .bg(if is_error { th.danger() } else { th.accent() }),
-            )
+            .child(div().size(px(7.0)).rounded_full().bg(if is_error {
+                th.danger()
+            } else {
+                th.accent()
+            }))
             .child(
                 div()
                     .font_family(FONT_SANS)
                     .text_size(px(11.0))
-                    .text_color(if is_error { th.danger() } else { th.text_primary() })
+                    .text_color(if is_error {
+                        th.danger()
+                    } else {
+                        th.text_primary()
+                    })
                     .child(message),
             )
             .into_any_element()
@@ -1765,7 +1742,9 @@ impl GraphMatrixApp {
                     } else if let Some(idx) = self.selected_plot {
                         fig.plots
                             .get(idx)
-                            .map(|p| format!("Plot '{}' selected · {} points", p.legend, p.points.len()))
+                            .map(|p| {
+                                format!("Plot '{}' selected · {} points", p.legend, p.points.len())
+                            })
                             .unwrap_or_else(|| "Figure ready".into())
                     } else {
                         "Figure ready — right-click axes for style, click a series for quick settings"
@@ -1820,7 +1799,11 @@ impl GraphMatrixApp {
                         let formulas = self.snapshot.worksheet.formula_count;
                         format!(
                             "{} selected — {} rows · {} columns · {} formula{}",
-                            if name.is_empty() { obj.title.clone() } else { name },
+                            if name.is_empty() {
+                                obj.title.clone()
+                            } else {
+                                name
+                            },
                             rows,
                             cols,
                             formulas,
@@ -1899,17 +1882,20 @@ impl GraphMatrixApp {
                 .flex_row()
                 .items_center()
                 .gap(px(5.0))
-                .child(
-                    div()
-                        .size(px(5.0))
-                        .rounded_full()
-                        .bg(if dirty { th.amber() } else { th.success() }),
-                )
+                .child(div().size(px(5.0)).rounded_full().bg(if dirty {
+                    th.amber()
+                } else {
+                    th.success()
+                }))
                 .child(one_line(
                     if dirty { "Unsaved changes" } else { "Saved" },
                     10.5,
                     400.0,
-                    if dirty { th.amber() } else { th.text_tertiary() },
+                    if dirty {
+                        th.amber()
+                    } else {
+                        th.text_tertiary()
+                    },
                 )),
         );
 
@@ -1925,12 +1911,11 @@ impl GraphMatrixApp {
             .bg(th.bg_chrome())
             .border_t_1()
             .border_color(th.border_subtle())
-            .child(
-                div()
-                    .size(px(6.0))
-                    .rounded_full()
-                    .bg(if is_error { th.danger() } else { th.accent() }),
-            )
+            .child(div().size(px(6.0)).rounded_full().bg(if is_error {
+                th.danger()
+            } else {
+                th.accent()
+            }))
             .child(one_line(
                 if is_error { "Error" } else { "Ready" },
                 10.5,
@@ -2037,8 +2022,7 @@ impl GraphMatrixApp {
             Workspace::Console => {
                 format!(
                     "{}    Project {}",
-                    self.snapshot.console.session.interpreter,
-                    self.snapshot.project.name
+                    self.snapshot.console.session.interpreter, self.snapshot.project.name
                 )
             }
             Workspace::Timeline => {

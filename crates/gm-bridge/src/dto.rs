@@ -134,6 +134,10 @@ fn default_plot_symbol_size() -> f64 {
     7.0
 }
 
+fn default_plot_fill_opacity() -> f64 {
+    0.15
+}
+
 fn default_plot_line_style() -> String {
     "solid".into()
 }
@@ -448,6 +452,8 @@ pub struct Plot {
     pub hidden: bool,
     #[serde(default)]
     pub fill: bool,
+    #[serde(default = "default_plot_fill_opacity")]
+    pub fill_opacity: f64,
     #[serde(default)]
     pub panel: u32,
     #[serde(default = "default_plot_line_width")]
@@ -477,6 +483,7 @@ impl Default for Plot {
             points: Vec::new(),
             hidden: false,
             fill: false,
+            fill_opacity: default_plot_fill_opacity(),
             panel: 0,
             line_width: default_plot_line_width(),
             symbol_size: default_plot_symbol_size(),

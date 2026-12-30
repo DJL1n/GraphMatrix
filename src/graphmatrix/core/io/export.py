@@ -1163,7 +1163,12 @@ def _draw(
         and style is not PlotStyle.AREA
     ):
         with contextlib.suppress(Exception):
-            ax.fill_between(x, y, alpha=0.12, color=color)
+            ax.fill_between(
+                x,
+                y,
+                alpha=float(getattr(spec, "fill_opacity", 0.15)),
+                color=color,
+            )
 
     if style in Z_STYLES:
         render_xyz_mpl(
@@ -1215,7 +1220,12 @@ def _draw(
     elif style is PlotStyle.BAR:
         ax.bar(x, y, color=color, label=label)
     elif style is PlotStyle.AREA:
-        ax.fill_between(x, y, alpha=0.3, color=color)
+        ax.fill_between(
+            x,
+            y,
+            alpha=float(getattr(spec, "fill_opacity", 0.15)),
+            color=color,
+        )
         ax.plot(
             x,
             y,
