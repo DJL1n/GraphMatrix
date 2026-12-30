@@ -24,8 +24,7 @@ case "$OS" in
     ;;
   Darwin)
     case "$ARCH" in
-      x86_64) ASSET="GraphMatrix-macos-x86_64.dmg" ;;
-      arm64) ASSET="GraphMatrix-macos-aarch64.dmg" ;;
+      x86_64|arm64) ASSET="GraphMatrix-macos-x86_64.dmg" ;;
       *) echo "Unsupported macOS architecture: $ARCH" >&2; exit 1 ;;
     esac
     ;;

@@ -12,7 +12,7 @@ Pushing a `v*` tag runs `.github/workflows/release.yml`, which produces and uplo
   `GraphMatrix-linux-x86_64.AppImage`.
 - **Windows x64**: portable `GraphMatrix-windows-x64.zip` and Inno Setup
   installer `GraphMatrix-windows-x64-setup.exe`.
-- **macOS**: `GraphMatrix-macos-x86_64.dmg` and `GraphMatrix-macos-aarch64.dmg`.
+- **macOS**: `GraphMatrix-macos-x86_64.dmg` (also runs on Apple Silicon via Rosetta).
 - `install.sh` (Linux/macOS curl installer), `install.ps1` (Windows PowerShell
   installer), and `SHA256SUMS`.
 

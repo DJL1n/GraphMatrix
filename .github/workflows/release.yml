@@ -114,16 +114,8 @@ jobs:
             dist/GraphMatrix-windows-x64-setup.exe
 
   macos:
-    name: Package macOS (${{ matrix.arch }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-13
-            arch: x86_64
-          - os: macos-14
-            arch: aarch64
+    name: Package macOS (x86_64)
+    runs-on: macos-13
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -156,12 +148,12 @@ jobs:
           cp -R "$APP" dist/dmg/
           ln -s /Applications dist/dmg/Applications
           hdiutil create -volname GraphMatrix -srcfolder dist/dmg -ov -format UDZO \
-            "dist/GraphMatrix-macos-${{ matrix.arch }}.dmg"
+            "dist/GraphMatrix-macos-x86_64.dmg"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: macos-artifacts-${{ matrix.arch }}
-          path: dist/GraphMatrix-macos-${{ matrix.arch }}.dmg
+          name: macos-artifacts
+          path: dist/GraphMatrix-macos-x86_64.dmg
 
   release:
     name: Publish GitHub release
@@ -195,7 +187,6 @@ jobs:
             dist/GraphMatrix-windows-x64.zip
             dist/GraphMatrix-windows-x64-setup.exe
             dist/GraphMatrix-macos-x86_64.dmg
-            dist/GraphMatrix-macos-aarch64.dmg
             dist/install.sh
             dist/install.ps1
             dist/SHA256SUMS
