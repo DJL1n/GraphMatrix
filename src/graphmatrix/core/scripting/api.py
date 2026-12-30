@@ -227,6 +227,8 @@ class GraphMatrixAPI:
         cmap: str = "viridis",
         panel: int = 1,
         y_axis: str = "left",
+        yerr: str = "",
+        xerr: str = "",
     ) -> PlotSpec:
         """Add a series to a graph; ``panel`` is 1-based."""
         from .graphs import add_plot as _add
@@ -242,6 +244,8 @@ class GraphMatrixAPI:
             legend=legend,
             panel=panel,
             y_axis=y_axis,
+            yerr=yerr,
+            xerr=xerr,
             z=z,
             cmap=cmap,
             strict=False,

@@ -121,8 +121,90 @@ def _summary(project: Any) -> dict[str, Any]:
     }
 
 
+def _hypr_focus_window(
+    hyprctl_bin: str, address: str, workspace_id: Any = None
+) -> bool:
+    """Focus a Hyprland window, handling both dispatch APIs."""
+    if not address:
+        return False
+    with contextlib.suppress(Exception):
+        res = subprocess.run(  # noqa: S603 - fixed Hyprland helper
+            [hyprctl_bin, "dispatch", "focuswindow", f"address:{address}"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        if (
+            res.returncode == 0
+            and not res.stderr.strip()
+            and "error:" not in res.stdout.lower()
+        ):
+            return True
+    with contextlib.suppress(Exception):
+        res = subprocess.run(  # noqa: S603 - Hyprland 0.57+ Lua dispatch
+            [
+                hyprctl_bin,
+                "eval",
+                f'hl.dispatch(hl.dsp.focus({{window = "address:{address}"}}))',
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        if (
+            res.returncode == 0
+            and not res.stderr.strip()
+            and "error:" not in res.stdout.lower()
+        ):
+            return True
+    if workspace_id is not None:
+        with contextlib.suppress(Exception):
+            subprocess.run(  # noqa: S603 - fixed Hyprland helper
+                [hyprctl_bin, "dispatch", "workspace", str(workspace_id)],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+        with contextlib.suppress(Exception):
+            subprocess.run(  # noqa: S603 - Hyprland 0.57+ Lua dispatch
+                [
+                    hyprctl_bin,
+                    "eval",
+                    f'hl.dispatch(hl.dsp.focus({{workspace = "{workspace_id}"}}))',
+                ],
+                capture_output=True,
+                text=True,
+                timeout=3,
+                check=False,
+            )
+    return False
+
+
+def _hypr_json(hyprctl_bin: str, *args: str) -> Any:
+    with contextlib.suppress(Exception):
+        res = subprocess.run(  # noqa: S603 - fixed Hyprland helper
+            [hyprctl_bin, *args],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode == 0:
+            return json.loads(res.stdout)
+    return None
+
+
 def _screenshot_window(path: str) -> dict[str, Any]:
-    """Capture only the GraphMatrix window on Hyprland with grim."""
+    """Capture only the GraphMatrix window on Hyprland with grim.
+
+    The screenshot needs the window composited on the current workspace, so
+    the helper briefly focuses it. It always restores the user's previous
+    focus/workspace afterwards so keystrokes never get redirected into
+    GraphMatrix.
+    """
     out = Path(path).expanduser()
     out.parent.mkdir(parents=True, exist_ok=True)
     hyprctl_bin = shutil.which("hyprctl")
@@ -157,66 +239,71 @@ def _screenshot_window(path: str) -> dict[str, Any]:
             break
     if target is None:
         raise RuntimeError("no running GraphMatrix window found")
+
+    # Remember the user's current focus/workspace before borrowing it.
+    prev_window = _hypr_json(hyprctl_bin, "activewindow", "-j")
+    prev_address = ""
+    if isinstance(prev_window, dict):
+        prev_address = str(prev_window.get("address", "") or "")
+    prev_workspace = _hypr_json(hyprctl_bin, "activeworkspace", "-j")
+    prev_workspace_id = None
+    if isinstance(prev_workspace, dict) and prev_workspace.get("id") is not None:
+        prev_workspace_id = prev_workspace.get("id")
+
+    switched = False
     if not target.get("active", False):
         address = str(target.get("address", ""))
-        if address:
-            focused = False
-            with contextlib.suppress(Exception):
-                res = subprocess.run(  # noqa: S603 - fixed Hyprland helper
-                    [hyprctl_bin, "dispatch", "focuswindow", f"address:{address}"],
-                    capture_output=True,
-                    text=True,
-                    timeout=3,
-                    check=False,
-                )
-                focused = res.returncode == 0 and not res.stderr.strip()
-            if not focused:
-                # Hyprland 0.57+ dispatches through its Lua API.
+        workspace = target.get("workspace", {})
+        workspace_id = workspace.get("id") if isinstance(workspace, dict) else None
+        switched = True
+        _hypr_focus_window(hyprctl_bin, address, workspace_id)
+        time.sleep(0.25)
+    try:
+        wx, wy = (int(v) for v in target.get("at", [0, 0]))
+        ww, wh = (int(v) for v in target.get("size", [0, 0]))
+        if ww <= 0 or wh <= 0:
+            raise RuntimeError("GraphMatrix window has no size")
+        cmd = [
+            grim_bin,
+            "-g",
+            f"{wx},{wy} {ww}x{wh}",
+            str(out),
+        ]
+        shot = subprocess.run(  # noqa: S603 - grim path from shutil.which
+            cmd, capture_output=True, text=True, timeout=15, check=False
+        )
+        if shot.returncode != 0 or not out.exists():
+            raise RuntimeError(f"grim failed: {shot.stderr.strip() or 'no output'}")
+    finally:
+        if switched:
+            if prev_address:
+                _hypr_focus_window(hyprctl_bin, prev_address, prev_workspace_id)
+            elif prev_workspace_id is not None:
                 with contextlib.suppress(Exception):
                     subprocess.run(  # noqa: S603 - fixed Hyprland helper
                         [
                             hyprctl_bin,
-                            "eval",
-                            f'hl.dispatch(hl.dsp.focus({{window = "address:{address}"}}))',
+                            "dispatch",
+                            "workspace",
+                            str(prev_workspace_id),
                         ],
                         capture_output=True,
                         text=True,
                         timeout=3,
                         check=False,
                     )
-                workspace = target.get("workspace", {})
-                workspace_id = (
-                    workspace.get("id") if isinstance(workspace, dict) else None
-                )
-                if workspace_id is not None:
-                    with contextlib.suppress(Exception):
-                        subprocess.run(  # noqa: S603 - fixed Hyprland helper
-                            [
-                                hyprctl_bin,
-                                "eval",
-                                f'hl.dispatch(hl.dsp.focus({{workspace = "{workspace_id}"}}))',
-                            ],
-                            capture_output=True,
-                            text=True,
-                            timeout=3,
-                            check=False,
-                        )
-            time.sleep(0.25)
-    wx, wy = (int(v) for v in target.get("at", [0, 0]))
-    ww, wh = (int(v) for v in target.get("size", [0, 0]))
-    if ww <= 0 or wh <= 0:
-        raise RuntimeError("GraphMatrix window has no size")
-    cmd = [
-        grim_bin,
-        "-g",
-        f"{wx},{wy} {ww}x{wh}",
-        str(out),
-    ]
-    shot = subprocess.run(  # noqa: S603 - grim path from shutil.which
-        cmd, capture_output=True, text=True, timeout=15, check=False
-    )
-    if shot.returncode != 0 or not out.exists():
-        raise RuntimeError(f"grim failed: {shot.stderr.strip() or 'no output'}")
+                with contextlib.suppress(Exception):
+                    subprocess.run(  # noqa: S603 - Hyprland 0.57+ Lua dispatch
+                        [
+                            hyprctl_bin,
+                            "eval",
+                            f'hl.dispatch(hl.dsp.focus({{workspace = "{prev_workspace_id}"}}))',
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=3,
+                        check=False,
+                    )
     with out.open("rb") as handle:
         header = handle.read(24)
     if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n":

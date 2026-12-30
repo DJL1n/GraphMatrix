@@ -465,6 +465,9 @@ pub enum EditTarget {
     FigureSubtitle,
     FigureXLabel,
     FigureYLabel,
+    PanelXLabel(usize),
+    PanelYLabel(usize),
+    PanelY2Label(usize),
     FigureXMin,
     FigureXMax,
     FigureYMin,
@@ -696,6 +699,19 @@ pub struct DragState {
     pub moved: bool,
 }
 
+#[derive(Clone, Debug)]
+pub enum Drag3D {
+    Rotate {
+        start_win: (f32, f32),
+        start_azimuth: f64,
+        start_elevation: f64,
+    },
+    Pan {
+        start_win: (f32, f32),
+        start_pan: (f64, f64),
+    },
+}
+
 /// Page pan needed to keep the point under `cursor` fixed while the whole
 /// page scales by `q` (new effective page scale / old effective page scale).
 fn anchored_page_zoom(
@@ -742,11 +758,13 @@ pub struct GraphMatrixApp {
     pub open_menu: Option<MenuId>,
     pub export_open: bool,
     pub active_tab: usize,
+    pub active_panel: usize,
     pub selected_plot: Option<usize>,
     pub export_format: usize,
     pub status_message: Option<String>,
     pub paper_origin: (f32, f32),
     pub dragging: Option<DragState>,
+    pub drag3d: Option<Drag3D>,
     pub zoom: u32,
     pub pan: (f32, f32),
     pub page_zoom: f32,
@@ -891,28 +909,46 @@ impl GraphMatrixApp {
     ) -> Self {
         let mut snapshot = snapshot;
         let empty_figure = snapshot.figure.clone();
-        let mut figures: Vec<Figure> = Vec::new();
-        if !snapshot.project.graphs.is_empty() {
-            let calibration = figure_ws::calibration_figure(&snapshot.figure);
-            figures.push(snapshot.figure.clone());
-            if snapshot.project.graphs.len() > 1 {
-                figures.push(calibration);
-            } else {
-                figures[0].name = snapshot
-                    .project
-                    .graphs
-                    .first()
-                    .map(|g| g.name.clone())
-                    .unwrap_or_else(|| "Graph 1".into());
-            }
-            if let Some(g0) = snapshot.project.graphs.first() {
-                figures[0].name = g0.name.clone();
-            }
-            if let Some(g1) = snapshot.project.graphs.get(1) {
-                if let Some(fig1) = figures.get_mut(1) {
-                    fig1.name = g1.name.clone();
+        let figures: Vec<Figure> = if !snapshot.figures.is_empty() {
+            let mut figs = snapshot.figures.clone();
+            for (i, graph) in snapshot.project.graphs.iter().enumerate() {
+                if let Some(fig) = figs.get_mut(i) {
+                    fig.name = graph.name.clone();
                 }
             }
+            figs
+        } else {
+            let mut figs: Vec<Figure> = Vec::new();
+            if !snapshot.project.graphs.is_empty() {
+                let calibration = figure_ws::calibration_figure(&snapshot.figure);
+                figs.push(snapshot.figure.clone());
+                if snapshot.project.graphs.len() > 1 {
+                    figs.push(calibration);
+                } else {
+                    figs[0].name = snapshot
+                        .project
+                        .graphs
+                        .first()
+                        .map(|g| g.name.clone())
+                        .unwrap_or_else(|| "Graph 1".into());
+                }
+                if let Some(g0) = snapshot.project.graphs.first() {
+                    figs[0].name = g0.name.clone();
+                }
+                if let Some(g1) = snapshot.project.graphs.get(1) {
+                    if let Some(fig1) = figs.get_mut(1) {
+                        fig1.name = g1.name.clone();
+                    }
+                }
+            }
+            figs
+        };
+        let initial_tab = options
+            .graph_tab
+            .unwrap_or(snapshot.project.active_graph)
+            .min(figures.len().saturating_sub(1));
+        if let Some(fig) = figures.get(initial_tab) {
+            snapshot.figure = fig.clone();
         }
         let mut recent_projects = crate::actions::load_recent_projects();
         let opened_path = snapshot.project.path.trim().to_string();
@@ -997,12 +1033,14 @@ impl GraphMatrixApp {
             active_tool: Tool::Select,
             open_menu: options.menu,
             export_open: options.export_dialog,
-            active_tab: options.graph_tab.unwrap_or(0).min(1),
+            active_tab: initial_tab,
+            active_panel: 0,
             selected_plot: None,
             export_format,
             status_message: None,
             paper_origin: (344.0, 264.0),
             dragging: None,
+            drag3d: None,
             zoom: options.zoom.unwrap_or(100).clamp(25, 800),
             pan: options.pan.unwrap_or((0.0, 0.0)),
             page_zoom: options.page_zoom.unwrap_or(1.0).clamp(0.25, 4.0),
@@ -1091,6 +1129,44 @@ impl GraphMatrixApp {
         }
         let idx = self.active_tab.min(self.figures.len() - 1);
         &mut self.figures[idx]
+    }
+
+    /// True when the window point lies inside a 3D panel plot rectangle.
+    fn pointer_over_3d_plot(&self, win_x: f32, win_y: f32) -> bool {
+        if self.workspace != Workspace::Figure || self.show_welcome {
+            return false;
+        }
+        let z = self.page_scale();
+        if z <= 0.0 {
+            return false;
+        }
+        let local_x = (win_x - self.paper_origin.0) / z;
+        let local_y = (win_y - self.paper_origin.1) / z;
+        let fig = self.active_figure();
+        let multi = gm_figure::layout::uses_panels(fig);
+        let layout = gm_figure::FigureLayout::compute(fig);
+        layout.panels.iter().enumerate().any(|(idx, panel)| {
+            panel.plot.contains(local_x, local_y)
+                && gm_figure::marks::panel_index_is_3d(fig, idx, multi)
+        })
+    }
+
+    fn sync_view3d_to_bridge(&mut self) {
+        let v = self.active_figure().view3d.clone();
+        self.bridge_best_effort(
+            "graph.apply",
+            serde_json::json!({
+                "fields": {
+                    "view3d": {
+                        "azimuth": v.azimuth,
+                        "elevation": v.elevation,
+                        "zoom": v.zoom,
+                        "pan_x": v.pan_x,
+                        "pan_y": v.pan_y,
+                    }
+                }
+            }),
+        );
     }
 
     /// The figure as currently displayed, with the view zoom and pixel pan
@@ -1365,6 +1441,7 @@ impl GraphMatrixApp {
             self.export_open = false;
             self.annotation_editing = None;
             self.dragging = None;
+            self.drag3d = None;
             self.pan_drag = None;
             self.page_pan_drag = None;
             self.space_held = false;
@@ -1810,6 +1887,16 @@ impl GraphMatrixApp {
             event.position.x.to_f64() as f32 / scale,
             event.position.y.to_f64() as f32 / scale,
         );
+        if self.pointer_over_3d_plot(pos.0, pos.1) {
+            // 3D plots zoom the projected 3D scene instead of 2D data axes.
+            let factor = if delta > 0.0 { 1.12 } else { 1.0 / 1.12 };
+            let view = &mut self.active_figure_mut().view3d;
+            view.zoom = (view.zoom * factor).clamp(0.15, 20.0);
+            self.sync_view3d_to_bridge();
+            self.mark_dirty();
+            cx.notify();
+            return;
+        }
         if self.pointer_over_paper(pos.0, pos.1) {
             // Pointer over the white figure: zoom the data view inside the plot.
             if delta > 0.0 {
@@ -1865,6 +1952,43 @@ impl GraphMatrixApp {
             event.position.y.to_f64() as f32 / scale,
         );
         let over_paper = self.pointer_over_paper(start_win.0, start_win.1);
+        let over_3d = over_paper && self.pointer_over_3d_plot(start_win.0, start_win.1);
+        if event.button == gpui::MouseButton::Middle && !over_3d {
+            // Preserve 2D mouse behaviour: middle-click is only used by 3D pan.
+            return;
+        }
+        if over_3d {
+            let view = self.active_figure().view3d.clone();
+            let middle = event.button == gpui::MouseButton::Middle;
+            let panning = middle
+                || event.modifiers.shift
+                || self.space_held
+                || self.active_tool == Tool::Pan;
+            self.drag3d = Some(if panning {
+                Drag3D::Pan {
+                    start_win,
+                    start_pan: (view.pan_x, view.pan_y),
+                }
+            } else {
+                Drag3D::Rotate {
+                    start_win,
+                    start_azimuth: view.azimuth,
+                    start_elevation: view.elevation,
+                }
+            });
+            self.dragging = None;
+            self.pan_drag = None;
+            self.page_pan_drag = None;
+            self.annotation_editing = None;
+            self.selected_annotation = false;
+            self.status_message = Some(if panning {
+                "3D view pan — drag to move, scroll to zoom".into()
+            } else {
+                "3D view rotate — drag to rotate, Shift/right-drag pans, scroll zooms".into()
+            });
+            cx.notify();
+            return;
+        }
         if self.space_held || self.active_tool == Tool::Pan {
             if over_paper {
                 self.pan_drag = Some((start_win, (self.pan.0 as f64, self.pan.1 as f64)));
@@ -1982,6 +2106,19 @@ impl GraphMatrixApp {
         if !self.pointer_over_paper(win_x, win_y) {
             return;
         }
+        if self.pointer_over_3d_plot(win_x, win_y) {
+            let view = self.active_figure().view3d.clone();
+            self.context_menu = None;
+            self.open_menu = None;
+            self.quick_settings = None;
+            self.drag3d = Some(Drag3D::Pan {
+                start_win: (win_x, win_y),
+                start_pan: (view.pan_x, view.pan_y),
+            });
+            self.status_message = Some("3D view pan — drag to move, scroll to zoom".into());
+            cx.notify();
+            return;
+        }
         self.context_menu = None;
         self.open_menu = None;
         self.quick_settings = Some(QuickSettings {
@@ -2002,6 +2139,35 @@ impl GraphMatrixApp {
         let scale = gm_ui::ui_scale();
         let win_x = event.position.x.to_f64() as f32 / scale;
         let win_y = event.position.y.to_f64() as f32 / scale;
+        if let Some(drag) = self.drag3d.clone() {
+            let page_scale = self.page_scale().max(1e-3);
+            match drag {
+                Drag3D::Rotate {
+                    start_win,
+                    start_azimuth,
+                    start_elevation,
+                } => {
+                    let dx = (win_x - start_win.0) / page_scale;
+                    let dy = (win_y - start_win.1) / page_scale;
+                    let view = &mut self.active_figure_mut().view3d;
+                    view.azimuth = start_azimuth - dx as f64 * 0.5;
+                    view.elevation =
+                        (start_elevation - dy as f64 * 0.5).clamp(-89.0, 89.0);
+                }
+                Drag3D::Pan { start_win, start_pan } => {
+                    let dx = (win_x - start_win.0) / page_scale;
+                    let dy = (win_y - start_win.1) / page_scale;
+                    let plot = gm_figure::FigureLayout::compute(self.active_figure()).plot;
+                    let view = &mut self.active_figure_mut().view3d;
+                    view.pan_x = (start_pan.0 + dx as f64 / plot.w.max(1.0) as f64)
+                        .clamp(-3.0, 3.0);
+                    view.pan_y = (start_pan.1 + dy as f64 / plot.h.max(1.0) as f64)
+                        .clamp(-3.0, 3.0);
+                }
+            }
+            cx.notify();
+            return;
+        }
         if let Some((start, start_pos)) = self.legend_drag {
             let page_scale = self.page_scale();
             let dx = (win_x - start.0) / page_scale;
@@ -2091,6 +2257,15 @@ impl GraphMatrixApp {
     }
 
     pub fn paper_mouse_up(&mut self, _event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if self.drag3d.take().is_some() {
+            self.sync_view3d_to_bridge();
+            self.mark_dirty();
+            self.status_message = Some(
+                "3D view updated — drag rotates, Shift/right-drag pans, scroll zooms".into(),
+            );
+            cx.notify();
+            return;
+        }
         if self.legend_drag.take().is_some() {
             let (x, y) = {
                 let fig = self.active_figure();

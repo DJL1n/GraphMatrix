@@ -92,16 +92,57 @@ pub struct FigureStyle {
     pub line_scale: f32,
 }
 
+fn blend_hex(fg: u32, bg: u32, bg_weight: f32) -> u32 {
+    let a = bg_weight.clamp(0.0, 1.0);
+    let mix = |shift: u32| {
+        let f = ((fg >> shift) & 0xFF) as f32;
+        let b = ((bg >> shift) & 0xFF) as f32;
+        (f * (1.0 - a) + b * a).round().clamp(0.0, 255.0) as u32
+    };
+    (mix(16) << 16) | (mix(8) << 8) | mix(0)
+}
+
+/// Resolve a canonical canvas/plot theme id the same way the Python exporter
+/// does (`core.plot_themes.resolve_theme`). Unknown ids fall back to
+/// `classic-dark`, matching `resolve_theme`.
+pub fn resolve_plot_theme(theme_id: &str) -> (u32, u32, f32) {
+    let key = theme_id.trim().to_ascii_lowercase();
+    match key.as_str() {
+        "plot-classic-light" => (0xFFFFFF, 0x202124, 0.25),
+        "plot-classic-dark" | "classic-dark" | "dark" => (0x191A1D, 0xD7DAE0, 0.16),
+        "plot-seaborn" => (0xF0F0F0, 0x262626, 0.30),
+        "plot-earth" => (0xF6F1E7, 0x3B2F2F, 0.25),
+        "plot-monochrome" => (0xFFFFFF, 0x000000, 0.20),
+        "plot-publication" => (0xFFFFFF, 0x000000, 0.15),
+        "classic-light" | "light" => (0xFFFFFF, 0x202124, 0.25),
+        "modern-dark" => (0x0E1015, 0xDDE1EA, 0.14),
+        "modern-light" => (0xFFFFFF, 0x1B1E2B, 0.20),
+        "shadcn-dark" => (0x0A0A0A, 0xFAFAFA, 0.10),
+        "shadcn-light" => (0xFFFFFF, 0x0A0A0A, 0.10),
+        _ => (0x191A1D, 0xD7DAE0, 0.16),
+    }
+}
+
 pub fn figure_style(fig: &Figure) -> FigureStyle {
-    let paper = fig.paper_label.to_lowercase();
-    let dark_paper = paper.contains("dark");
-    let white_paper = paper.contains("white");
-    let (paper_bg, ink, ink_secondary, grid_color) = if dark_paper {
-        (0x1B232E, 0xF2F6FA, 0xB7C4D4, 0x314257)
-    } else if white_paper {
-        (0xFFFFFF, 0x18222F, 0x4C5B6D, 0xE3E9F0)
+    let (paper_bg, ink, ink_secondary, grid_color) = if !fig.plot_theme.trim().is_empty() {
+        let (bg, fg, alpha) = resolve_plot_theme(&fig.plot_theme);
+        (
+            bg,
+            fg,
+            blend_hex(fg, bg, 0.55),
+            blend_hex(fg, bg, alpha),
+        )
     } else {
-        (0xFCFCF8, 0x18222F, 0x4C5B6D, 0xE7ECF1)
+        let paper = fig.paper_label.to_lowercase();
+        let dark_paper = paper.contains("dark");
+        let white_paper = paper.contains("white");
+        if dark_paper {
+            (0x1B232E, 0xF2F6FA, 0xB7C4D4, 0x314257)
+        } else if white_paper {
+            (0xFFFFFF, 0x18222F, 0x4C5B6D, 0xE3E9F0)
+        } else {
+            (0xFCFCF8, 0x18222F, 0x4C5B6D, 0xE7ECF1)
+        }
     };
     let journal = fig.journal.to_lowercase();
     let (title_pt, subtitle_pt, label_pt, tick_pt, legend_pt, line_scale) =
@@ -166,12 +207,23 @@ pub struct PanelLayout {
     pub plot: Rect,
     pub x_label: Rect,
     pub y_label: Rect,
+    pub y2_label: Rect,
+    pub legend: Rect,
     pub x_range: [f64; 2],
     pub y_range: [f64; 2],
+    pub y2_range: [f64; 2],
     pub x_log: bool,
     pub y_log: bool,
+    pub y2_log: bool,
     pub x_ticks: Vec<(f64, String)>,
     pub y_ticks: Vec<(f64, String)>,
+    pub y2_ticks: Vec<(f64, String)>,
+    pub has_y2: bool,
+    pub has_colorbar: bool,
+    pub colorbar: Rect,
+    pub colorbar_range: [f64; 2],
+    pub colorbar_cmap: String,
+    pub colorbar_label: String,
     pub show_x_axis: bool,
     pub show_y_axis: bool,
 }
@@ -183,6 +235,9 @@ impl PanelLayout {
         out.plot = r(self.plot);
         out.x_label = r(self.x_label);
         out.y_label = r(self.y_label);
+        out.y2_label = r(self.y2_label);
+        out.legend = r(self.legend);
+        out.colorbar = r(self.colorbar);
         out
     }
 
@@ -203,6 +258,49 @@ impl PanelLayout {
     pub fn map_y(&self, y: f64) -> f32 {
         let ty = axis_t(y, self.y_range[0], self.y_range[1], self.y_log);
         self.plot.bottom() - ty as f32 * self.plot.h
+    }
+
+    pub fn map_y2(&self, y: f64) -> f32 {
+        let ty = axis_t(y, self.y2_range[0], self.y2_range[1], self.y2_log);
+        self.plot.bottom() - ty as f32 * self.plot.h
+    }
+}
+
+fn plot_colorbar_range(plot: &Plot) -> Option<(f64, f64)> {
+    let style = plot.style_kind.trim().to_ascii_lowercase();
+    let wants = matches!(
+        style.as_str(),
+        "color-mapped scatter" | "heatmap" | "contour" | "3d surface"
+    );
+    if !wants {
+        return None;
+    }
+    let mut low = f64::INFINITY;
+    let mut high = f64::NEG_INFINITY;
+    if let Some(grid) = plot.grid.as_ref() {
+        for value in grid.z.iter().flatten() {
+            if value.is_finite() {
+                low = low.min(*value);
+                high = high.max(*value);
+            }
+        }
+    }
+    if !low.is_finite() {
+        for value in plot.z.iter().copied() {
+            if value.is_finite() {
+                low = low.min(value);
+                high = high.max(value);
+            }
+        }
+    }
+    if low.is_finite() && high.is_finite() {
+        if (high - low).abs() < 1e-12 {
+            Some((low - 0.5, high + 0.5))
+        } else {
+            Some((low, high))
+        }
+    } else {
+        None
     }
 }
 
@@ -231,10 +329,19 @@ pub struct FigureLayout {
     pub y_label: Rect,
     pub x_range: [f64; 2],
     pub y_range: [f64; 2],
+    pub y2_range: [f64; 2],
     pub x_log: bool,
     pub y_log: bool,
+    pub y2_log: bool,
     pub x_ticks: Vec<(f64, String)>,
     pub y_ticks: Vec<(f64, String)>,
+    pub y2_ticks: Vec<(f64, String)>,
+    pub has_y2: bool,
+    pub has_colorbar: bool,
+    pub colorbar: Rect,
+    pub colorbar_range: [f64; 2],
+    pub colorbar_cmap: String,
+    pub colorbar_label: String,
     pub panels: Vec<PanelLayout>,
 }
 
@@ -315,65 +422,135 @@ impl FigureLayout {
         };
         let gap_x = 12.0 * sx;
         let gap_y = 12.0 * sy;
+        // Reserve a per-cell left gutter for Y tick labels/label when there is
+        // more than one column, and a bottom gutter for X tick labels/label
+        // when rows share the page. Export uses constrained layout for the
+        // same reason: labels must never bleed into a neighbouring panel.
+        let inner_left = if cols > 1 { 58.0 * sx } else { 0.0 };
+        let inner_bottom = if rows > 1 { 42.0 * sy } else { 0.0 };
         let cell_w = if cols > 1 {
-            ((area.w - gap_x * (cols as f32 - 1.0)) / cols as f32).max(40.0)
+            let usable = (area.w - gap_x * (cols as f32 - 1.0)).max(40.0);
+            (usable / cols as f32 - inner_left).max(24.0)
         } else {
             area.w
         };
+        let slot_w = if cols > 1 { cell_w + inner_left } else { area.w };
         let cell_h = if rows > 1 {
-            ((area.h - gap_y * (rows as f32 - 1.0)) / rows as f32).max(28.0)
+            let usable = (area.h - gap_y * (rows as f32 - 1.0)).max(28.0);
+            (usable / rows as f32).max(28.0)
         } else {
             area.h
         };
         let mut panels: Vec<PanelLayout> = Vec::with_capacity(panel_count);
         for index in 0..panel_count {
             let meta = fig.panels.get(index);
-            let (x_range, y_range, x_scale, y_scale, show_x_axis, show_y_axis) = if multi {
-                match meta {
-                    Some(panel) => (
-                        panel.x_range,
-                        panel.y_range,
-                        panel.x_scale.as_str(),
-                        panel.y_scale.as_str(),
-                        panel.show_x_axis,
-                        panel.show_y_axis,
-                    ),
-                    None => (
+            let panel_has_right = fig.plots.iter().any(|p| {
+                p.panel as usize == index && p.y_axis.eq_ignore_ascii_case("right")
+            });
+            let (x_range, y_range, y2_range, x_scale, y_scale, has_y2, show_x_axis, show_y_axis) =
+                if multi {
+                    if let Some(panel) = meta {
+                        let has_right = panel.has_y2 || panel_has_right;
+                        (
+                            panel.x_range,
+                            panel.y_range,
+                            if has_right {
+                                panel.y2_range
+                            } else {
+                                panel.y_range
+                            },
+                            panel.x_scale.as_str(),
+                            panel.y_scale.as_str(),
+                            has_right,
+                            panel.show_x_axis,
+                            panel.show_y_axis,
+                        )
+                    } else {
+                        (
+                            fig.x_range,
+                            fig.y_range,
+                            fig.y_range,
+                            fig.x_scale.as_str(),
+                            fig.y_scale.as_str(),
+                            panel_has_right,
+                            fig.show_x_axis,
+                            fig.show_y_axis,
+                        )
+                    }
+                } else {
+                    let has_right = meta.map(|p| p.has_y2).unwrap_or(false) || panel_has_right;
+                    let y2_range = if has_right {
+                        meta.map(|p| p.y2_range).unwrap_or(fig.y_range)
+                    } else {
+                        fig.y_range
+                    };
+                    (
                         fig.x_range,
                         fig.y_range,
+                        y2_range,
                         fig.x_scale.as_str(),
                         fig.y_scale.as_str(),
+                        has_right,
                         fig.show_x_axis,
                         fig.show_y_axis,
-                    ),
-                }
-            } else {
-                (
-                    fig.x_range,
-                    fig.y_range,
-                    fig.x_scale.as_str(),
-                    fig.y_scale.as_str(),
-                    fig.show_x_axis,
-                    fig.show_y_axis,
-                )
-            };
+                    )
+                };
             let (row, col) = if multi {
                 ((index / cols).min(rows - 1), index % cols)
             } else {
                 (0, 0)
             };
-            let plot = if multi {
+            let mut plot = if multi {
                 Rect::new(
-                    area.x + col as f32 * (cell_w + gap_x),
+                    area.x + col as f32 * (slot_w + gap_x) + inner_left,
                     area.y + row as f32 * (cell_h + gap_y),
                     cell_w,
-                    cell_h,
+                    (cell_h - inner_bottom).max(18.0),
                 )
             } else {
                 area
             };
+            let mut has_colorbar = false;
+            let mut colorbar_range = [0.0, 1.0];
+            let mut colorbar_cmap = "viridis".to_string();
+            let mut colorbar_label = "Value".to_string();
+            for plot_spec in fig.plots.iter().filter(|p| !p.hidden) {
+                if multi && plot_spec.panel as usize != index {
+                    continue;
+                }
+                if let Some((zlo, zhi)) = plot_colorbar_range(plot_spec) {
+                    has_colorbar = true;
+                    colorbar_range = [zlo, zhi];
+                    colorbar_cmap = if plot_spec.cmap.trim().is_empty() {
+                        "viridis".into()
+                    } else {
+                        plot_spec.cmap.clone()
+                    };
+                    colorbar_label = if plot_spec.z_label.trim().is_empty() {
+                        "Value".into()
+                    } else {
+                        plot_spec.z_label.clone()
+                    };
+                    break;
+                }
+            }
+            if has_y2 {
+                // Reserve room for the right-hand ticks and Y2 label, like
+                // matplotlib's twinx + constrained layout.
+                plot.w = (plot.w - 56.0 * sx).max(18.0);
+            }
+            if has_colorbar {
+                plot.w = (plot.w - 44.0 * sx).max(18.0);
+            }
+            let colorbar = Rect::new(
+                plot.right() + 9.0 * sx,
+                plot.y + plot.h * 0.08,
+                11.0 * sx,
+                (plot.h * 0.84).max(20.0),
+            );
             let x_log = x_scale.eq_ignore_ascii_case("log");
             let y_log = y_scale.eq_ignore_ascii_case("log");
+            let y2_log = y_scale.eq_ignore_ascii_case("log");
             let x_ticks = if x_log {
                 log_ticks(x_range[0], x_range[1], x_target)
             } else if fig.x_tick_count > 0 {
@@ -388,6 +565,13 @@ impl FigureLayout {
             } else {
                 nice_ticks(y_range[0], y_range[1], y_target)
             };
+            let y2_ticks = if y2_log {
+                log_ticks(y2_range[0], y2_range[1], y_target)
+            } else if fig.y_tick_count > 0 {
+                explicit_ticks(y2_range[0], y2_range[1], y_target)
+            } else {
+                nice_ticks(y2_range[0], y2_range[1], y_target)
+            };
             let x_label = if multi {
                 Rect::new(plot.x, plot.bottom() + 22.0 * sy, plot.w, 16.0 * sy)
             } else {
@@ -395,7 +579,12 @@ impl FigureLayout {
             };
             let y_label = if multi {
                 let yh = (plot.h * 0.55).max(16.0);
-                Rect::new(8.0 * sx, plot.y + (plot.h - yh) * 0.5, 18.0 * sx, yh)
+                Rect::new(
+                    (plot.x - 67.0 * sx).max(2.0 * sx),
+                    plot.y + (plot.h - yh) * 0.5,
+                    18.0 * sx,
+                    yh,
+                )
             } else {
                 Rect::new(
                     8.0 * sx,
@@ -404,16 +593,39 @@ impl FigureLayout {
                     (plot.h - 124.0 * sy).max(20.0),
                 )
             };
+            let y2_label = Rect::new(
+                plot.right() + 46.0 * sx,
+                plot.y + (plot.h - 18.0 * sy).max(16.0) * 0.5,
+                18.0 * sx,
+                (plot.h * 0.55).max(16.0),
+            );
+            let legend = Rect::new(
+                plot.right() - 126.0 * sx,
+                plot.y + 10.0 * sy,
+                116.0 * sx,
+                44.0 * sy,
+            );
             panels.push(PanelLayout {
                 plot,
                 x_label,
                 y_label,
+                y2_label,
+                legend,
                 x_range,
                 y_range,
+                y2_range,
                 x_log,
                 y_log,
+                y2_log,
                 x_ticks,
                 y_ticks,
+                y2_ticks,
+                has_y2,
+                has_colorbar,
+                colorbar,
+                colorbar_range,
+                colorbar_cmap,
+                colorbar_label,
                 show_x_axis,
                 show_y_axis,
             });
@@ -422,10 +634,19 @@ impl FigureLayout {
         let plot = first.plot;
         let x_range = first.x_range;
         let y_range = first.y_range;
+        let y2_range = first.y2_range;
         let x_log = first.x_log;
         let y_log = first.y_log;
+        let y2_log = first.y2_log;
         let x_ticks = first.x_ticks.clone();
         let y_ticks = first.y_ticks.clone();
+        let y2_ticks = first.y2_ticks.clone();
+        let has_y2 = first.has_y2;
+        let has_colorbar = first.has_colorbar;
+        let colorbar = first.colorbar;
+        let colorbar_range = first.colorbar_range;
+        let colorbar_cmap = first.colorbar_cmap.clone();
+        let colorbar_label = first.colorbar_label.clone();
         let (aw, ah) = annotation_box_size(fig);
         let (ax, ay) = map_data(fig, &plot, fig.annotation.x, fig.annotation.y);
         let annotation = Rect::new(ax - aw * 0.5, ay - ah * 0.5, aw, ah);
@@ -467,10 +688,19 @@ impl FigureLayout {
             y_label: first.y_label,
             x_range,
             y_range,
+            y2_range,
             x_log,
             y_log,
+            y2_log,
             x_ticks,
             y_ticks,
+            y2_ticks,
+            has_y2,
+            has_colorbar,
+            colorbar,
+            colorbar_range,
+            colorbar_cmap,
+            colorbar_label,
             panels,
         }
     }
@@ -493,6 +723,14 @@ impl FigureLayout {
         out.hover_readout = r(self.hover_readout);
         out.x_label = r(self.x_label);
         out.y_label = r(self.y_label);
+        out.y2_range = self.y2_range;
+        out.y2_log = self.y2_log;
+        out.y2_ticks = self.y2_ticks.clone();
+        out.has_colorbar = self.has_colorbar;
+        out.colorbar = r(self.colorbar);
+        out.colorbar_range = self.colorbar_range;
+        out.colorbar_cmap = self.colorbar_cmap.clone();
+        out.colorbar_label = self.colorbar_label.clone();
         out.panels = self.panels.iter().map(|p| p.scaled(z)).collect();
         out
     }
@@ -513,6 +751,11 @@ impl FigureLayout {
 
     pub fn map_y(&self, y: f64) -> f32 {
         let ty = axis_t(y, self.y_range[0], self.y_range[1], self.y_log);
+        self.plot.bottom() - ty as f32 * self.plot.h
+    }
+
+    pub fn map_y2(&self, y: f64) -> f32 {
+        let ty = axis_t(y, self.y2_range[0], self.y2_range[1], self.y2_log);
         self.plot.bottom() - ty as f32 * self.plot.h
     }
 
@@ -677,6 +920,12 @@ fn format_tick_value(value: f64, decimals: usize) -> String {
         text
     };
     text.replace('-', "−")
+}
+
+pub fn format_tick_public(value: f64, span: f64) -> String {
+    let span = span.abs().max(1e-12);
+    let decimals = ((0.0 - (span / 4.0).log10()).ceil().max(0.0) as usize + 1).min(4);
+    format_tick_value(value, decimals)
 }
 
 /// Map normalized data coordinates: x in [0, 1] corresponds to `x_range`,

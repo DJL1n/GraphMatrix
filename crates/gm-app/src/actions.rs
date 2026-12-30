@@ -423,6 +423,22 @@ impl GraphMatrixApp {
     }
 
     pub(crate) fn rebuild_figures_from_snapshot(&mut self) {
+        if !self.snapshot.figures.is_empty() {
+            let mut figures = self.snapshot.figures.clone();
+            for (idx, graph) in self.snapshot.project.graphs.iter().enumerate() {
+                if let Some(fig) = figures.get_mut(idx) {
+                    fig.name = graph.name.clone();
+                }
+            }
+            self.figures = figures;
+            if self.figures.is_empty() {
+                self.active_tab = 0;
+            } else {
+                self.active_tab = self.active_tab.min(self.figures.len() - 1);
+            }
+            self.sync_figures();
+            return;
+        }
         let base = self.snapshot.figure.clone();
         let mut figures = Vec::new();
         if self.snapshot.project.graphs.is_empty() {
@@ -3137,6 +3153,7 @@ impl GraphMatrixApp {
                     hidden: false,
                     fill: false,
                     panel: 0,
+                    ..Plot::default()
                 });
                 fig.legend.push(gm_bridge::LegendEntry {
                     name: legend.clone(),
@@ -3761,6 +3778,7 @@ line_width: 2.0,
                     hidden: false,
                     fill: false,
                     panel: 0,
+                    ..Plot::default()
                 });
                 fig.legend.push(gm_bridge::LegendEntry {
                     name: y_name.clone(),
@@ -3899,6 +3917,33 @@ line_width: 2.0,
             EditTarget::FigureSubtitle => self.start_edit(target, self.active_figure().subtitle.clone(), false, false),
             EditTarget::FigureXLabel => self.start_edit(target, self.active_figure().x_label.clone(), false, false),
             EditTarget::FigureYLabel => self.start_edit(target, self.active_figure().y_label.clone(), false, false),
+            EditTarget::PanelXLabel(idx) => {
+                let text = self
+                    .active_figure()
+                    .panels
+                    .get(*idx)
+                    .map(|p| p.x_label.clone())
+                    .unwrap_or_else(|| self.active_figure().x_label.clone());
+                self.start_edit(target, text, false, false)
+            }
+            EditTarget::PanelYLabel(idx) => {
+                let text = self
+                    .active_figure()
+                    .panels
+                    .get(*idx)
+                    .map(|p| p.y_label.clone())
+                    .unwrap_or_else(|| self.active_figure().y_label.clone());
+                self.start_edit(target, text, false, false)
+            }
+            EditTarget::PanelY2Label(idx) => {
+                let text = self
+                    .active_figure()
+                    .panels
+                    .get(*idx)
+                    .map(|p| p.y2_label.clone())
+                    .unwrap_or_default();
+                self.start_edit(target, text, false, false)
+            }
             EditTarget::FigureXMin => self.start_edit(target, format!("{}", self.active_figure().x_range[0]), true, true),
             EditTarget::FigureXMax => self.start_edit(target, format!("{}", self.active_figure().x_range[1]), true, true),
             EditTarget::FigureYMin => self.start_edit(target, format!("{}", self.active_figure().y_range[0]), true, true),
@@ -4092,29 +4137,83 @@ line_width: 2.0,
                 fig.subtitle = text;
             }
             EditTarget::FigureXLabel => {
-                self.active_figure_mut().x_label = text;
+                let fig = self.active_figure_mut();
+                fig.x_label = text.clone();
+                for panel in &mut fig.panels {
+                    panel.x_label = text.clone();
+                }
             }
             EditTarget::FigureYLabel => {
-                self.active_figure_mut().y_label = text;
+                let fig = self.active_figure_mut();
+                fig.y_label = text.clone();
+                for panel in &mut fig.panels {
+                    panel.y_label = text.clone();
+                }
+            }
+            EditTarget::PanelXLabel(idx) => {
+                let fig = self.active_figure_mut();
+                while fig.panels.len() <= idx {
+                    fig.panels.push(gm_bridge::FigurePanel::default());
+                }
+                fig.panels[idx].x_label = text.clone();
+                if fig.panels.len() == 1 {
+                    fig.x_label = text;
+                }
+            }
+            EditTarget::PanelYLabel(idx) => {
+                let fig = self.active_figure_mut();
+                while fig.panels.len() <= idx {
+                    fig.panels.push(gm_bridge::FigurePanel::default());
+                }
+                fig.panels[idx].y_label = text.clone();
+                if fig.panels.len() == 1 {
+                    fig.y_label = text;
+                }
+            }
+            EditTarget::PanelY2Label(idx) => {
+                let fig = self.active_figure_mut();
+                while fig.panels.len() <= idx {
+                    fig.panels.push(gm_bridge::FigurePanel::default());
+                }
+                fig.panels[idx].y2_label = text.clone();
+                if fig.panels.len() == 1 {
+                    fig.y2_label = text;
+                }
             }
             EditTarget::FigureXMin => {
                 if let Ok(v) = text.parse::<f64>() {
-                    self.active_figure_mut().x_range[0] = v;
+                    let fig = self.active_figure_mut();
+                    fig.x_range[0] = v;
+                    for panel in &mut fig.panels {
+                        panel.x_range[0] = v;
+                    }
                 }
             }
             EditTarget::FigureXMax => {
                 if let Ok(v) = text.parse::<f64>() {
-                    self.active_figure_mut().x_range[1] = v;
+                    let fig = self.active_figure_mut();
+                    fig.x_range[1] = v;
+                    for panel in &mut fig.panels {
+                        panel.x_range[1] = v;
+                    }
                 }
             }
             EditTarget::FigureYMin => {
                 if let Ok(v) = text.parse::<f64>() {
-                    self.active_figure_mut().y_range[0] = v;
+                    let fig = self.active_figure_mut();
+                    fig.y_range[0] = v;
+                    for panel in &mut fig.panels {
+                        panel.y_range[0] = v;
+                    }
                 }
             }
             EditTarget::FigureYMax => {
                 if let Ok(v) = text.parse::<f64>() {
-                    self.active_figure_mut().y_range[1] = v;
+                    let fig = self.active_figure_mut();
+                    fig.y_range[1] = v;
+                    for panel in &mut fig.panels {
+                        panel.y_range[1] = v;
+                    }
                 }
             }
             EditTarget::AnnotationSize => {
@@ -4267,6 +4366,24 @@ line_width: 2.0,
             }
             EditTarget::FigureYLabel => {
                 self.bridge_best_effort("graph.apply", json!({"fields": {"y_label": edit.text}}));
+            }
+            EditTarget::PanelXLabel(idx) => {
+                self.bridge_best_effort(
+                    "graph.apply",
+                    json!({"layer": idx, "fields": {"x_label": edit.text}}),
+                );
+            }
+            EditTarget::PanelYLabel(idx) => {
+                self.bridge_best_effort(
+                    "graph.apply",
+                    json!({"layer": idx, "fields": {"y_label": edit.text}}),
+                );
+            }
+            EditTarget::PanelY2Label(idx) => {
+                self.bridge_best_effort(
+                    "graph.apply",
+                    json!({"layer": idx, "fields": {"y2_label": edit.text}}),
+                );
             }
             EditTarget::FigureXMin | EditTarget::FigureXMax | EditTarget::FigureYMin | EditTarget::FigureYMax => {
                 let fields = match edit.target {

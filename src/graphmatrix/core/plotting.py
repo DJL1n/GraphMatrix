@@ -11,7 +11,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .model import Graph, Layer, PlotSpec, Project
+from .model import ColumnType, Graph, Layer, PlotSpec, Project
 
 
 @dataclass
@@ -45,8 +45,21 @@ def resolve_plot(project: Project, spec: PlotSpec) -> ResolvedSeries | None:
     ycol = sheet.column(spec.y)
     if xcol is None or ycol is None:
         return None
-    yerrcol = sheet.column(spec.yerr) if spec.yerr else None
-    xerrcol = sheet.column(spec.xerr) if spec.xerr else None
+    yerr_name = spec.yerr
+    xerr_name = spec.xerr
+    if str(getattr(spec.style, "value", spec.style)) == "errorbar":
+        if not yerr_name:
+            yerr_name = next(
+                (c.name for c in sheet.columns if c.col_type == ColumnType.YERR),
+                None,
+            )
+        if not xerr_name:
+            xerr_name = next(
+                (c.name for c in sheet.columns if c.col_type == ColumnType.XERR),
+                None,
+            )
+    yerrcol = sheet.column(yerr_name) if yerr_name else None
+    xerrcol = sheet.column(xerr_name) if xerr_name else None
     zcol = sheet.column(spec.z) if getattr(spec, "z", "") else None
 
     x = xcol.float_data()

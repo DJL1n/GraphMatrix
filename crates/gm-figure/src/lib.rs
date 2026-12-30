@@ -3,6 +3,7 @@
 
 pub mod layout;
 pub mod marker;
+pub mod marks;
 pub mod math;
 pub mod svg;
 pub mod view;

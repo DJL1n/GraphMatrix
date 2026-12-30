@@ -860,6 +860,7 @@ impl GraphMatrixApp {
                                             hidden: false,
                                             fill: false,
                                             panel: 0,
+                                            ..Plot::default()
                                         });
                                         fig.legend.push(gm_bridge::LegendEntry {
                                             name: "Digitized".into(),
@@ -1892,12 +1893,53 @@ impl GraphMatrixApp {
             cx.notify();
             return;
         }
+        if let Some(rest) = id.strip_prefix("fig.panel:") {
+            if let Ok(idx) = rest.parse::<usize>() {
+                let count = self
+                    .active_figure()
+                    .panels
+                    .len()
+                    .max(self.active_figure().layer_count as usize)
+                    .max(1);
+                self.active_panel = idx.min(count - 1);
+                self.status_message = Some(format!("Editing panel {}", self.active_panel + 1));
+            }
+            cx.notify();
+            return;
+        }
         if let Some(rest) = id.strip_prefix("fig.field:") {
             let target = match rest {
                 "title" => EditTarget::FigureTitle,
                 "subtitle" => EditTarget::FigureSubtitle,
                 "x_label" => EditTarget::FigureXLabel,
                 "y_label" => EditTarget::FigureYLabel,
+                "panel_x" => {
+                    let count = self
+                        .active_figure()
+                        .panels
+                        .len()
+                        .max(self.active_figure().layer_count as usize)
+                        .max(1);
+                    EditTarget::PanelXLabel(self.active_panel.min(count - 1))
+                }
+                "panel_y" => {
+                    let count = self
+                        .active_figure()
+                        .panels
+                        .len()
+                        .max(self.active_figure().layer_count as usize)
+                        .max(1);
+                    EditTarget::PanelYLabel(self.active_panel.min(count - 1))
+                }
+                "panel_y2" => {
+                    let count = self
+                        .active_figure()
+                        .panels
+                        .len()
+                        .max(self.active_figure().layer_count as usize)
+                        .max(1);
+                    EditTarget::PanelY2Label(self.active_panel.min(count - 1))
+                }
                 "x_min" => EditTarget::FigureXMin,
                 "x_max" => EditTarget::FigureXMax,
                 "y_min" => EditTarget::FigureYMin,
@@ -1925,6 +1967,9 @@ impl GraphMatrixApp {
         if let Some(rest) = id.strip_prefix("fig.plot:") {
             if let Ok(idx) = rest.parse::<usize>() {
                 self.selected_plot = Some(idx);
+                if let Some(plot) = self.active_figure().plots.get(idx) {
+                    self.active_panel = plot.panel as usize;
+                }
                 self.selected_annotation = false;
                 self.begin_edit_target(EditTarget::PlotLegend(idx));
                 self.status_message = Some(format!(

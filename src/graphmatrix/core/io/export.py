@@ -144,6 +144,21 @@ def export_graph(
             axes = [ax for row in grid for ax in row]
         else:
             axes = [fig.add_subplot(111)]
+        view3d = None
+        raw_layout = getattr(graph, "layout", None)
+        if isinstance(raw_layout, dict) and isinstance(raw_layout.get("view3d"), dict):
+            view3d = raw_layout["view3d"]
+        for _ax in axes:
+            if hasattr(_ax, "view_init"):
+                elev = 30.0
+                azim = -60.0
+                if view3d is not None:
+                    with contextlib.suppress(TypeError, ValueError):
+                        elev = max(
+                            -89.0, min(89.0, float(view3d.get("elevation", elev)))
+                        )
+                        azim = float(view3d.get("azimuth", azim))
+                _ax.view_init(elev=elev, azim=azim)
         plot_theme = getattr(graph, "plot_theme", "")
         if white_background:
             # Print request: white paper, black ink, whatever the app looks like.
@@ -154,8 +169,12 @@ def export_graph(
         elif preset_name:
             # A journal preset is a publication request: white paper, black ink.
             bg, fg, grid_alpha = resolve_theme("plot-publication")
-        else:
+        elif theme:
             bg, fg, grid_alpha = resolve_theme("", theme)
+        else:
+            # Default matches the GPUI paper canvas (light publication page),
+            # so an export with no explicit theme looks like the preview.
+            bg, fg, grid_alpha = ("#FCFCF8", "#18222F", 0.12)
         _render_figure(
             fig,
             axes,
@@ -1168,7 +1187,7 @@ def _draw(
             x,
             y,
             linestyle="none",
-            marker=spec.symbol,
+            marker=spec.symbol or "o",
             markersize=spec.symbol_size * 0.6 * factor,
             color=color,
             label=label,
@@ -1188,7 +1207,7 @@ def _draw(
             y,
             color=color,
             linewidth=spec.line_width * factor,
-            marker=spec.symbol,
+            marker=spec.symbol or "o",
             markersize=spec.symbol_size * 0.6 * factor,
             linestyle=ls,
             label=label,
@@ -1224,7 +1243,7 @@ def _draw(
             color=color,
             linewidth=spec.line_width * factor,
             linestyle=ls,
-            marker=spec.symbol,
+            marker=spec.symbol or "o",
             markersize=spec.symbol_size * 0.6 * factor,
             capsize=3 * factor,
             label=label,

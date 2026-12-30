@@ -9,35 +9,35 @@ repos:
         entry: python -m ruff check src tests
         language: system
         pass_filenames: false
-        files: ^(src|tests)/.*\.py$|^pyproject\.toml$
+        always_run: true
 
       - id: ruff-format
         name: ruff format
         entry: python -m ruff format --check src tests
         language: system
         pass_filenames: false
-        files: ^(src|tests)/.*\.py$|^pyproject\.toml$
+        always_run: true
 
       - id: ty
         name: ty check
         entry: python -m ty check
         language: system
         pass_filenames: false
-        files: ^(src|tests)/.*\.py$|^pyproject\.toml$
+        always_run: true
 
       - id: pytest
         name: pytest
         entry: python -m pytest -q
         language: system
         pass_filenames: false
-        files: ^(src|tests)/.*\.py$|^pyproject\.toml$|^requirements.*\.txt$
+        always_run: true
 
       - id: docs
         name: docs build
         entry: python docs/build_docs.py
         language: system
         pass_filenames: false
-        files: ^(docs/|assets/|pyproject\.toml$)
+        always_run: true
 
       - id: pre-commit-config
         name: pre-commit validate config

@@ -306,6 +306,8 @@ def create_graph(
     rows: int | None = None,
     cols: int | None = None,
     y_axis: str = "left",
+    yerr: str = "",
+    xerr: str = "",
     z: str = "",
     cmap: str = "viridis",
     replicate: bool = True,
@@ -349,10 +351,32 @@ def create_graph(
                 raise GraphToolError(f"no column {x!r} in {source!r}")
             if sheet.column(y) is None:
                 raise GraphToolError(f"no column {y!r} in {source!r}")
+        yerr_name = yerr.strip() or None
+        xerr_name = xerr.strip() or None
+        if strict and plot_style is PlotStyle.ERRORBAR:
+            _book, sheet = _sheet(project, source)
+            from ..model import ColumnType
+
+            if yerr_name is None:
+                yerr_name = next(
+                    (c.name for c in sheet.columns if c.col_type == ColumnType.YERR),
+                    None,
+                )
+            if xerr_name is None:
+                xerr_name = next(
+                    (c.name for c in sheet.columns if c.col_type == ColumnType.XERR),
+                    None,
+                )
+            if yerr_name is not None and sheet.column(yerr_name) is None:
+                raise GraphToolError(f"no error column {yerr_name!r} in {source!r}")
+            if xerr_name is not None and sheet.column(xerr_name) is None:
+                raise GraphToolError(f"no error column {xerr_name!r} in {source!r}")
         spec = PlotSpec(
             source=source,
             x=x,
             y=y,
+            yerr=yerr_name,
+            xerr=xerr_name,
             style=plot_style,
             legend=legend or y,
             y_axis=y_axis,
@@ -385,6 +409,8 @@ def add_plot(
     legend: str = "",
     panel: int = 1,
     y_axis: str = "left",
+    yerr: str = "",
+    xerr: str = "",
     z: str = "",
     cmap: str = "viridis",
     color: str = "",
@@ -430,10 +456,32 @@ def add_plot(
         for existing in list(layer.plots):
             _push(commands, RemovePlotCommand(graph, layer, existing))
 
+    yerr_name = yerr.strip() or None
+    xerr_name = xerr.strip() or None
+    if strict and plot_style is PlotStyle.ERRORBAR:
+        _book, sheet = _sheet(project, source)
+        from ..model import ColumnType
+
+        if yerr_name is None:
+            yerr_name = next(
+                (c.name for c in sheet.columns if c.col_type == ColumnType.YERR),
+                None,
+            )
+        if xerr_name is None:
+            xerr_name = next(
+                (c.name for c in sheet.columns if c.col_type == ColumnType.XERR),
+                None,
+            )
+        if yerr_name is not None and sheet.column(yerr_name) is None:
+            raise GraphToolError(f"no error column {yerr_name!r} in {source!r}")
+        if xerr_name is not None and sheet.column(xerr_name) is None:
+            raise GraphToolError(f"no error column {xerr_name!r} in {source!r}")
     spec = PlotSpec(
         source=source,
         x=x,
         y=y,
+        yerr=yerr_name,
+        xerr=xerr_name,
         style=plot_style,
         legend=legend or y,
         y_axis=y_axis,

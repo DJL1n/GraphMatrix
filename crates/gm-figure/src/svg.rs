@@ -3,10 +3,11 @@
 use gm_bridge::Figure;
 
 use crate::layout::{
-    FigureLayout, PanelLayout, Rect, figure_style, line_style_dashes,
+    FigureLayout, PanelLayout, Rect, figure_style,
     uses_panels,
 };
 use crate::marker::{marker_is_solid, marker_polygon, marker_segments, marker_shape};
+use crate::marks::{Mark, build_panel_marks, panel_is_3d};
 use crate::math::render_math;
 
 #[derive(Clone, Debug, Default)]
@@ -88,26 +89,156 @@ fn marker_svg(out: &mut String, symbol: &str, cx: f32, cy: f32, r: f32, color: u
     ));
 }
 
+fn marker_shape_svg(
+    out: &mut String,
+    shape: crate::marker::MarkerShape,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    color: u32,
+    paper: u32,
+    stroke_width: f32,
+) {
+    if let Some(segments) = marker_segments(shape, cx, cy, r) {
+        for ((x1, y1), (x2, y2)) in segments {
+            out.push_str(&format!(
+                r##"<line x1="{x1:.2}" y1="{y1:.2}" x2="{x2:.2}" y2="{y2:.2}" stroke="{}" stroke-width="{stroke_width:.1}" stroke-linecap="round"/>"##,
+                hex6(color)
+            ));
+        }
+        return;
+    }
+    let pts = marker_polygon(shape, cx, cy, r);
+    let points = pts
+        .iter()
+        .map(|(x, y)| format!("{x:.2},{y:.2}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let fill = if marker_is_solid(shape) {
+        hex6(color)
+    } else {
+        hex6(paper)
+    };
+    out.push_str(&format!(
+        r##"<polygon points="{points}" fill="{fill}" stroke="{}" stroke-width="{stroke_width:.1}" stroke-linejoin="round"/>"##,
+        hex6(color)
+    ));
+}
+
+fn emit_mark(out: &mut String, mark: &Mark) {
+    match mark {
+        Mark::Polyline(poly) => {
+            if poly.pts.len() < 2 {
+                return;
+            }
+            let mut d = String::new();
+            for (i, (x, y)) in poly.pts.iter().enumerate() {
+                if i == 0 {
+                    d.push_str(&format!("M {x:.2} {y:.2}"));
+                } else {
+                    d.push_str(&format!(" L {x:.2} {y:.2}"));
+                }
+            }
+            let dash = poly
+                .dashes
+                .as_ref()
+                .map(|pat| {
+                    let body = pat
+                        .iter()
+                        .map(|v| format!("{v:.2}"))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    format!(r##" stroke-dasharray="{body}""##)
+                })
+                .unwrap_or_default();
+            out.push_str(&format!(
+                r##"<path d="{d}" fill="none" stroke="{}" stroke-opacity="{:.3}" stroke-width="{:.2}" stroke-linecap="round" stroke-linejoin="round"{dash}/>"##,
+                hex6(poly.color),
+                poly.alpha as f32 / 255.0,
+                poly.width
+            ));
+        }
+        Mark::Polygon(poly) => {
+            if poly.pts.len() < 3 {
+                return;
+            }
+            let points = poly
+                .pts
+                .iter()
+                .map(|(x, y)| format!("{x:.2},{y:.2}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            out.push_str(&format!(
+                r##"<polygon points="{points}" fill="{}" fill-opacity="{:.3}"/>"##,
+                hex6(poly.color),
+                poly.alpha as f32 / 255.0
+            ));
+        }
+        Mark::Rect(rect) => {
+            if rect.w <= 0.0 || rect.h <= 0.0 {
+                return;
+            }
+            out.push_str(&format!(
+                r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" fill="{}" fill-opacity="{:.3}"/>"##,
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                hex6(rect.color),
+                rect.alpha as f32 / 255.0
+            ));
+        }
+        Mark::Marker(marker) => {
+            marker_shape_svg(
+                out,
+                marker.shape,
+                marker.x,
+                marker.y,
+                marker.radius,
+                marker.stroke,
+                marker.fill,
+                marker.stroke_width,
+            );
+        }
+    }
+}
+
 fn figure_for_panel(fig: &Figure, panel_index: usize, multi: bool) -> Figure {
     let mut out = fig.clone();
-    if !multi {
-        return out;
+    if multi {
+        if let Some(meta) = fig.panels.get(panel_index) {
+            out.x_label = meta.x_label.clone();
+            out.y_label = meta.y_label.clone();
+            out.y2_label = meta.y2_label.clone();
+            out.x_scale = meta.x_scale.clone();
+            out.y_scale = meta.y_scale.clone();
+            out.x_range = meta.x_range;
+            out.y_range = meta.y_range;
+            out.show_x_axis = meta.show_x_axis;
+            out.show_y_axis = meta.show_y_axis;
+            out.show_legend = meta.show_legend;
+            out.reflines = meta.reflines.clone();
+        }
+    } else if out.y2_label.trim().is_empty() {
+        if let Some(meta) = fig.panels.get(panel_index) {
+            out.y2_label = meta.y2_label.clone();
+        }
     }
-    let Some(meta) = fig.panels.get(panel_index) else {
-        return out;
-    };
-    out.plots = fig
-        .plots
-        .iter()
-        .filter(|p| p.panel as usize == panel_index)
-        .cloned()
-        .collect();
-    out.x_range = meta.x_range;
-    out.y_range = meta.y_range;
-    out.show_x_axis = meta.show_x_axis;
-    out.show_y_axis = meta.show_y_axis;
-    out.reflines = meta.reflines.clone();
-    out.annotation.leader = out.annotation.leader && panel_index == 0;
+    if multi {
+        out.plots = fig
+            .plots
+            .iter()
+            .filter(|p| p.panel as usize == panel_index)
+            .cloned()
+            .collect();
+        out.annotation.leader = out.annotation.leader && panel_index == 0;
+    }
+    if multi && fig.graph_type.eq_ignore_ascii_case("x-twin") && panel_index > 0 {
+        out.y_label.clear();
+    }
+    if fig.graph_type.eq_ignore_ascii_case("stack-line") {
+        out.y_label.clear();
+    }
     out
 }
 
@@ -118,10 +249,14 @@ fn layout_for_panel(layout: &FigureLayout, panel: &PanelLayout) -> FigureLayout 
     out.y_label = panel.y_label;
     out.x_range = panel.x_range;
     out.y_range = panel.y_range;
+    out.y2_range = panel.y2_range;
     out.x_log = panel.x_log;
     out.y_log = panel.y_log;
+    out.y2_log = panel.y2_log;
     out.x_ticks = panel.x_ticks.clone();
     out.y_ticks = panel.y_ticks.clone();
+    out.y2_ticks = panel.y2_ticks.clone();
+    out.has_y2 = panel.has_y2;
     out
 }
 
@@ -145,7 +280,8 @@ fn write_panel_svg(
     let clip_id = format!("plot-clip-{panel_index}");
     out.push_str(&format!(r##"<g clip-path="url(#{clip_id})">"##));
 
-    if fig.show_grid {
+    let is_3d = panel_is_3d(&fig);
+    if fig.show_grid && !is_3d {
         if fig.show_x_axis {
             for (value, _) in &layout.x_ticks {
                 let x = layout.map_x(*value);
@@ -170,105 +306,8 @@ fn write_panel_svg(
         }
     }
 
-    let baseline = layout.map(0.0, 0.0).1;
-    for plot_spec in fig
-        .plots
-        .iter()
-        .filter(|p| !p.hidden && (p.fill || p.style_kind == "area"))
-    {
-        if plot_spec.points.len() < 2 {
-            continue;
-        }
-        let color = hex6(
-            u32::from_str_radix(plot_spec.color.trim_start_matches('#'), 16)
-                .unwrap_or(0x0C8C93),
-        );
-        let mut d = String::new();
-        let first = layout.map(plot_spec.points[0][0], plot_spec.points[0][1]);
-        d.push_str(&format!("M {:.2} {:.2}", first.0, baseline));
-        for p in &plot_spec.points {
-            let (x, y) = layout.map(p[0], p[1]);
-            d.push_str(&format!(" L {x:.2} {y:.2}"));
-        }
-        let last = layout.map(
-            plot_spec.points[plot_spec.points.len() - 1][0],
-            plot_spec.points[plot_spec.points.len() - 1][1],
-        );
-        d.push_str(&format!(" L {:.2} {:.2} Z", last.0, baseline));
-        out.push_str(&format!(
-            r##"<path d="{d}" fill="{color}" fill-opacity="0.071"/>"##
-        ));
-    }
-
-    let draw_line = |plot_spec: &gm_bridge::Plot, out: &mut String| {
-        if plot_spec.hidden || plot_spec.points.len() < 2 {
-            return;
-        }
-        let color = u32::from_str_radix(plot_spec.color.trim_start_matches('#'), 16)
-            .unwrap_or(0xD8524F);
-        let width = (plot_spec.line_width.clamp(0.25, 30.0) as f32) * line_scale;
-        let pts = plot_spec
-            .points
-            .iter()
-            .map(|p| layout.map(p[0], p[1]))
-            .collect::<Vec<_>>();
-        let mut d = String::new();
-        for (i, (x, y)) in pts.iter().enumerate() {
-            if i == 0 {
-                d.push_str(&format!("M {x:.2} {y:.2}"));
-            } else {
-                d.push_str(&format!(" L {x:.2} {y:.2}"));
-            }
-        }
-        let dash = line_style_dashes(&plot_spec.line_style)
-            .map(|pattern| {
-                pattern
-                    .iter()
-                    .map(|v| format!("{v:.2}"))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            })
-            .map(|dash| format!(r##" stroke-dasharray="{dash}""##))
-            .unwrap_or_default();
-        out.push_str(&format!(
-            r##"<path d="{d}" fill="none" stroke="#{color:06X}" stroke-width="{width:.2}" stroke-linecap="round" stroke-linejoin="round"{dash}/>"##
-        ));
-    };
-    for (index, plot_spec) in fig.plots.iter().enumerate() {
-        if index != 0 {
-            draw_line(plot_spec, out);
-        }
-    }
-    if let Some(first) = fig.plots.first() {
-        draw_line(first, out);
-    }
-
-    // shortcut: series over 600 points are strided, keep all points if exact export is needed.
-    for plot_spec in fig.plots.iter().filter(|p| !p.hidden) {
-        let color = u32::from_str_radix(plot_spec.color.trim_start_matches('#'), 16)
-            .unwrap_or(0xD8524F);
-        let radius = (plot_spec.symbol_size.clamp(1.0, 80.0) as f32) * 0.46;
-        let stride = (plot_spec.points.len() / 600).max(1);
-        for p in plot_spec.points.iter().step_by(stride) {
-            let (x, y) = (p[0], p[1]);
-            if x < fig.x_range[0]
-                || x > fig.x_range[1]
-                || y < fig.y_range[0]
-                || y > fig.y_range[1]
-            {
-                continue;
-            }
-            let (px, py) = layout.map(x, y);
-            marker_svg(
-                out,
-                &plot_spec.symbol,
-                px,
-                py,
-                radius,
-                color,
-                style.paper_bg,
-            );
-        }
+    for mark in build_panel_marks(&fig, &layout, style, 1.0, line_scale) {
+        emit_mark(out, &mark);
     }
 
     for refline in &fig.reflines {
@@ -292,6 +331,63 @@ fn write_panel_svg(
     }
     out.push_str("</g>");
 
+    if panel.has_colorbar {
+        let cb = panel.colorbar;
+        let (lo, hi) = (panel.colorbar_range[0], panel.colorbar_range[1]);
+        let steps = 64usize;
+        let step_h = cb.h / steps as f32;
+        for i in 0..steps {
+            let frac = 1.0 - (i as f32 + 0.5) / steps as f32;
+            let color = crate::marks::cmap_color(&panel.colorbar_cmap, frac);
+            out.push_str(&format!(
+                r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" fill="{}"/>"##,
+                cb.x,
+                cb.y + i as f32 * step_h,
+                cb.w,
+                step_h + 0.5,
+                hex6(color)
+            ));
+        }
+        let border = hex6(style.ink_secondary);
+        out.push_str(&format!(
+            r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" fill="none" stroke="{border}" stroke-width="0.8"/>"##,
+            cb.x, cb.y, cb.w, cb.h
+        ));
+        for step in 0..=4 {
+            let frac = step as f32 / 4.0;
+            let value = lo + (hi - lo) * frac as f64;
+            let y = cb.bottom() - frac * cb.h;
+            out.push_str(&format!(
+                r##"<line x1="{:.2}" y1="{y:.2}" x2="{:.2}" y2="{y:.2}" stroke="{border}" stroke-width="0.8"/>"##,
+                cb.right(),
+                cb.right() + 3.0
+            ));
+            let text = render_math(&crate::layout::format_tick_public(value, hi - lo));
+            out.push_str(&text_el(
+                cb.right() + 5.0,
+                y + style.tick_pt * 0.70 * 0.35,
+                &text,
+                style.tick_pt * 0.85,
+                400,
+                style.ink_secondary,
+                tick_family,
+                "start",
+            ));
+        }
+        if !panel.colorbar_label.trim().is_empty() {
+            let label = render_math(&panel.colorbar_label);
+            let cx = cb.right() + 46.0;
+            let cy = cb.y + cb.h * 0.5;
+            out.push_str(&format!(
+                r##"<text x="{cx:.2}" y="{cy:.2}" dy="0.35em" transform="rotate(-90 {cx:.2} {cy:.2})" font-family="{label_family}" font-size="{:.2}" font-weight="600" fill="{}" text-anchor="middle">{}</text>"##,
+                style.label_pt * 0.85,
+                hex6(style.ink),
+                esc(&label)
+            ));
+        }
+    }
+
+    if !is_3d {
     let axis_color =
         u32::from_str_radix(fig.axis_color.trim_start_matches('#'), 16).unwrap_or(style.ink);
     let axis_width = fig.axis_width.clamp(0.2, 20.0);
@@ -341,6 +437,16 @@ fn write_panel_svg(
         ));
         out.push_str(&format!(
             r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{pale}" stroke-width="1.0"/>"##,
+            plot.right(),
+            plot.y,
+            plot.right(),
+            plot.bottom(),
+        ));
+    }
+
+    if layout.has_y2 {
+        out.push_str(&format!(
+            r##"<line x1="{:.2}" y1="{:.2}" x2="{:.2}" y2="{:.2}" stroke="{spine}" stroke-width="{axis_width:.2}"/>"##,
             plot.right(),
             plot.y,
             plot.right(),
@@ -429,7 +535,9 @@ fn write_panel_svg(
             ));
         }
     }
-    if fig.show_y_axis {
+    if fig.show_y_axis
+        && !fig.graph_type.eq_ignore_ascii_case("stack-line")
+    {
         for (value, label) in &layout.y_ticks {
             let y = layout.map_y(*value);
             let text = render_math(&format!("${label}$"));
@@ -442,6 +550,46 @@ fn write_panel_svg(
                 style.ink_secondary,
                 tick_family,
                 "end",
+            ));
+        }
+    }
+    if layout.has_y2 && fig.show_y_axis {
+        let y_span2 = |len: f32| -> (f32, f32) {
+            match tick_direction.as_str() {
+                "in" => (plot.right(), plot.right() - len),
+                "inout" => (plot.right() - len * 0.5, plot.right() + len * 0.5),
+                _ => (plot.right(), plot.right() + len),
+            }
+        };
+        if fig.show_minor_ticks {
+            let minors = fig.y_minor_tick_count.clamp(1, 12) as usize;
+            for pair in layout.y2_ticks.windows(2) {
+                let (a, b) = (pair[0].0, pair[1].0);
+                for k in 1..=minors {
+                    let y = layout.map_y2(a + (b - a) * k as f64 / (minors + 1) as f64);
+                    let (x0, x1) = y_span2(2.5);
+                    out.push_str(&format!(
+                        r##"<line x1="{x0:.2}" y1="{y:.2}" x2="{x1:.2}" y2="{y:.2}" stroke="{minor}" stroke-opacity="0.55" stroke-width="0.8"/>"##
+                    ));
+                }
+            }
+        }
+        for (value, label) in &layout.y2_ticks {
+            let y = layout.map_y2(*value);
+            let (x0, x1) = y_span2(4.5);
+            out.push_str(&format!(
+                r##"<line x1="{x0:.2}" y1="{y:.2}" x2="{x1:.2}" y2="{y:.2}" stroke="{minor}" stroke-opacity="0.55" stroke-width="1.1"/>"##
+            ));
+            let text = render_math(&format!("${label}$"));
+            out.push_str(&text_el(
+                plot.right() + 14.0,
+                y + style.tick_pt * 0.35,
+                &text,
+                style.tick_pt,
+                400,
+                style.ink_secondary,
+                tick_family,
+                "start",
             ));
         }
     }
@@ -468,6 +616,17 @@ fn write_panel_svg(
             style.label_pt,
             hex6(style.ink),
             esc(&y_label)
+        ));
+    }
+    if layout.has_y2 && fig.show_y_axis && !fig.y2_label.trim().is_empty() {
+        let y2_label = render_math(&fig.y2_label);
+        let cx = plot.right() + 55.0;
+        let cy = plot.y + plot.h * 0.5;
+        out.push_str(&format!(
+            r##"<text x="{cx:.2}" y="{cy:.2}" dy="0.35em" transform="rotate(-90 {cx:.2} {cy:.2})" font-family="{label_family}" font-size="{:.2}" font-weight="600" fill="{}" text-anchor="middle">{}</text>"##,
+            style.label_pt,
+            hex6(style.ink),
+            esc(&y2_label)
         ));
     }
 
@@ -507,6 +666,7 @@ fn write_panel_svg(
                 "start",
             ));
         }
+    }
     }
 }
 
@@ -583,11 +743,56 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
         ));
     }
 
-    if fig.show_legend {
-        let legend = layout.legend;
-        let alpha = fig.legend_bg_opacity.clamp(0.0, 1.0) as f32;
+    for (panel_index, panel) in layout.panels.iter().enumerate() {
+        let panel_fig = figure_for_panel(fig, panel_index, multi);
+        if !panel_fig.show_legend || panel_is_3d(&panel_fig) {
+            continue;
+        }
+        let mut entries: Vec<gm_bridge::LegendEntry> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for plot in panel_fig.plots.iter().filter(|p| !p.hidden) {
+            let name = if plot.legend.trim().is_empty() {
+                plot.name.clone()
+            } else {
+                plot.legend.clone()
+            };
+            if name.trim().is_empty() || !seen.insert(name.clone()) {
+                continue;
+            }
+            entries.push(gm_bridge::LegendEntry {
+                name,
+                color: plot.color.clone(),
+                symbol: !plot.symbol.trim().is_empty(),
+            });
+        }
+        if entries.is_empty() {
+            continue;
+        }
+        let style_kind_for = |entry: &gm_bridge::LegendEntry| -> Option<String> {
+            panel_fig
+                .plots
+                .iter()
+                .find(|p| !p.hidden && (p.legend == entry.name || p.name == entry.name))
+                .map(|p| p.style_kind.trim().to_ascii_lowercase())
+        };
+        let row_h = (style.legend_pt * 1.75).max(12.0);
+        let legend = if multi {
+            let max_chars = entries
+                .iter()
+                .map(|e| render_math(&e.name).chars().count() as f32)
+                .fold(0.0_f32, f32::max)
+                .max(4.0);
+            let w = (max_chars * style.legend_pt * 0.62 + 48.0).max(92.0);
+            let h = (entries.len() as f32 * row_h + 12.0).max(34.0);
+            Rect::new(panel.plot.right() - w - 8.0, panel.plot.y + 8.0, w, h)
+        } else {
+            let mut rect = layout.legend;
+            rect.h = (entries.len() as f32 * row_h + 12.0).max(34.0);
+            rect
+        };
+        let legend_alpha = fig.legend_bg_opacity.clamp(0.0, 1.0) as f32;
         out.push_str(&format!(
-            r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="2.0" fill="{}" fill-opacity="{alpha:.3}""##,
+            r##"<rect x="{:.2}" y="{:.2}" width="{:.2}" height="{:.2}" rx="2.0" fill="{}" fill-opacity="{legend_alpha:.3}""##,
             legend.x,
             legend.y,
             legend.w,
@@ -601,43 +806,62 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
             ));
         }
         out.push_str("/>");
-        let row_h = (style.legend_pt * 1.75).max(12.0);
-        let mut seen = std::collections::HashSet::new();
-        let mut row_index = 0usize;
-        for entry in &fig.legend {
-            if !seen.insert(entry.name.clone()) {
-                continue;
+        for (row_index, entry) in entries.iter().enumerate() {
+            let color = u32::from_str_radix(entry.color.trim_start_matches('#'), 16)
+                .unwrap_or(0x0C8C93);
+            let cy = legend.y + 6.0 + row_index as f32 * row_h + row_h * 0.5;
+            let x0 = legend.x + 10.0;
+            let kind = style_kind_for(entry).unwrap_or_default();
+            let draw_line = !matches!(
+                kind.as_str(),
+                "scatter" | "bar" | "heatmap" | "contour" | "color-mapped scatter"
+            );
+            let draw_box = matches!(
+                kind.as_str(),
+                "bar" | "heatmap" | "contour"
+            );
+            if draw_box {
+                out.push_str(&format!(
+                    r##"<rect x="{x0:.2}" y="{:.2}" width="20.00" height="{:.2}" fill="#{color:06X}" fill-opacity="0.9"/>"##,
+                    cy - row_h * 0.28,
+                    row_h * 0.56
+                ));
+            } else if draw_line {
+                out.push_str(&format!(
+                    r##"<line x1="{x0:.2}" y1="{cy:.2}" x2="{:.2}" y2="{cy:.2}" stroke="#{color:06X}" stroke-width="2.0"/>"##,
+                    x0 + 20.0
+                ));
             }
-            let Some(plot_spec) = fig
+            let Some(plot_spec) = panel_fig
                 .plots
                 .iter()
                 .find(|p| !p.hidden && (p.legend == entry.name || p.name == entry.name))
             else {
                 continue;
             };
-            let color = u32::from_str_radix(entry.color.trim_start_matches('#'), 16)
-                .unwrap_or(0x0C8C93);
-            let cy = legend.y + 7.0 + row_index as f32 * row_h + row_h * 0.5;
-            row_index += 1;
-            let x0 = legend.x + 10.0;
-            out.push_str(&format!(
-                r##"<line x1="{x0:.2}" y1="{cy:.2}" x2="{:.2}" y2="{cy:.2}" stroke="#{color:06X}" stroke-width="2.0"/>"##,
-                x0 + 20.0
-            ));
-            let shape_symbol = if plot_spec.symbol.is_empty() && entry.symbol {
-                "o"
-            } else {
-                plot_spec.symbol.as_str()
-            };
-            marker_svg(
-                &mut out,
-                shape_symbol,
-                x0 + 10.0,
-                cy,
-                3.2,
-                color,
-                style.paper_bg,
-            );
+            let draw_marker = !draw_box
+                && (!matches!(kind.as_str(), "line" | "step" | "area")
+                    && (kind == "scatter"
+                        || kind == "color-mapped scatter"
+                        || !plot_spec.symbol.trim().is_empty()));
+            if draw_marker {
+                let shape_symbol = if plot_spec.symbol.is_empty() && entry.symbol {
+                    "o"
+                } else if plot_spec.symbol.is_empty() {
+                    "o"
+                } else {
+                    plot_spec.symbol.as_str()
+                };
+                marker_svg(
+                    &mut out,
+                    shape_symbol,
+                    x0 + 10.0,
+                    cy,
+                    3.2,
+                    color,
+                    color,
+                );
+            }
             let name = render_math(&entry.name);
             out.push_str(&text_el(
                 x0 + 20.0 + 8.0,
@@ -688,6 +912,102 @@ pub fn figure_svg(fig: &Figure, options: &SvgOptions) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    #[test]
+    fn scatter_draws_filled_markers_without_connecting_line() {
+        let mut fig = gm_bridge::demo_snapshot().figure;
+        fig.graph_type = "simple".into();
+        fig.show_legend = false;
+        fig.x_range = [0.0, 10.0];
+        fig.y_range = [0.0, 10.0];
+        fig.plots = vec![gm_bridge::Plot {
+            style_kind: "scatter".into(),
+            symbol: "o".into(),
+            color: "112233".into(),
+            points: vec![[1.0, 2.0], [5.0, 6.0], [9.0, 3.0]],
+            ..gm_bridge::Plot::default()
+        }];
+        let svg = figure_svg(&fig, &SvgOptions::default());
+        assert!(svg.matches("<polygon").count() >= 3);
+        assert!(!svg.contains(r##"fill="none" stroke="#112233""##));
+    }
+
+    #[test]
+    fn heatmap_meta_style_adds_colorbar_and_grid_cells() {
+        let mut fig = gm_bridge::demo_snapshot().figure;
+        fig.graph_type = "simple".into();
+        fig.show_legend = false;
+        fig.x_range = [0.0, 1.0];
+        fig.y_range = [0.0, 1.0];
+        fig.plots = vec![gm_bridge::Plot {
+            style_kind: "heatmap".into(),
+            cmap: "viridis".into(),
+            z_label: "Value".into(),
+            panel: 0,
+            grid: Some(gm_bridge::PlotGrid {
+                x: vec![0.0, 0.5, 1.0],
+                y: vec![0.0, 0.5, 1.0],
+                z: vec![
+                    Some(0.0), Some(1.0), Some(0.2),
+                    Some(0.5), Some(0.8), Some(0.4),
+                    Some(1.0), Some(0.3), Some(0.6),
+                ],
+            }),
+            ..gm_bridge::Plot::default()
+        }];
+        let layout = FigureLayout::compute(&fig);
+        assert!(layout.has_colorbar);
+        let svg = figure_svg(&fig, &SvgOptions::default());
+        assert!(svg.contains("Value"));
+        assert!(svg.matches("<rect").count() > 60);
+    }
+
+    #[test]
+    fn multi_panel_and_double_y_keep_panel_labels() {
+        let mut fig = gm_bridge::demo_snapshot().figure;
+        fig.graph_type = "grid".into();
+        fig.layout_rows = 1;
+        fig.layout_cols = 2;
+        fig.show_legend = false;
+        fig.plots = vec![
+            gm_bridge::Plot { panel: 0, style_kind: "line".into(), points: vec![[0.0, 0.0], [1.0, 1.0]], ..gm_bridge::Plot::default() },
+            gm_bridge::Plot { panel: 1, style_kind: "line".into(), points: vec![[0.0, 0.0], [1.0, 0.5]], ..gm_bridge::Plot::default() },
+        ];
+        let mut p0 = gm_bridge::FigurePanel::default();
+        p0.x_label = "Time".into();
+        p0.y_label = "Left Axis".into();
+        p0.x_range = [0.0, 1.0];
+        p0.y_range = [0.0, 1.0];
+        let mut p1 = gm_bridge::FigurePanel::default();
+        p1.x_label = "Distance".into();
+        p1.y_label = "Right Axis".into();
+        p1.x_range = [0.0, 1.0];
+        p1.y_range = [0.0, 1.0];
+        fig.panels = vec![p0, p1];
+        let svg = figure_svg(&fig, &SvgOptions::default());
+        assert!(svg.contains("Time"));
+        assert!(svg.contains("Distance"));
+        assert!(svg.contains("Left Axis"));
+        assert!(svg.contains("Right Axis"));
+
+        let mut y2 = gm_bridge::demo_snapshot().figure;
+        y2.graph_type = "double-y".into();
+        y2.show_legend = false;
+        y2.plots = vec![
+            gm_bridge::Plot { panel: 0, style_kind: "line".into(), points: vec![[0.0, 0.0], [1.0, 1.0]], ..gm_bridge::Plot::default() },
+            gm_bridge::Plot { panel: 0, style_kind: "line".into(), y_axis: "right".into(), points: vec![[0.0, 10.0], [1.0, 20.0]], ..gm_bridge::Plot::default() },
+        ];
+        let mut panel = gm_bridge::FigurePanel::default();
+        panel.y2_label = "Secondary".into();
+        panel.has_y2 = true;
+        panel.y2_range = [10.0, 20.0];
+        panel.x_range = [0.0, 1.0];
+        panel.y_range = [0.0, 1.0];
+        y2.panels = vec![panel];
+        let svg = figure_svg(&y2, &SvgOptions::default());
+        assert!(svg.contains("Secondary"));
+    }
 
     #[test]
     fn line_with_symbol_draws_marker_for_every_data_point() {

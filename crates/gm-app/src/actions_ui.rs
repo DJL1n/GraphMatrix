@@ -369,6 +369,9 @@ impl GraphMatrixApp {
                 let value = {
                     let fig = self.active_figure_mut();
                     fig.show_legend = !fig.show_legend;
+                    for panel in &mut fig.panels {
+                        panel.show_legend = fig.show_legend;
+                    }
                     fig.show_legend
                 };
                 self.bridge_best_effort("graph.apply", json!({"fields": {"show_legend": value}}));
@@ -404,6 +407,9 @@ impl GraphMatrixApp {
                 let value = {
                     let fig = self.active_figure_mut();
                     fig.show_y_axis = !fig.show_y_axis;
+                    for panel in &mut fig.panels {
+                        panel.show_y_axis = fig.show_y_axis;
+                    }
                     fig.show_y_axis
                 };
                 self.bridge_best_effort("graph.apply", json!({"fields": {"show_y_axis": value}}));
@@ -445,6 +451,10 @@ impl GraphMatrixApp {
                 let value = {
                     let fig = self.active_figure_mut();
                     crate::toggle_axis_scale(&mut fig.x_scale, &mut fig.x_range, &mut saved);
+                    for panel in &mut fig.panels {
+                        panel.x_scale = fig.x_scale.clone();
+                        panel.x_range = fig.x_range;
+                    }
                     fig.x_scale.clone()
                 };
                 if let Some(range) = saved {
@@ -461,6 +471,10 @@ impl GraphMatrixApp {
                 let value = {
                     let fig = self.active_figure_mut();
                     crate::toggle_axis_scale(&mut fig.y_scale, &mut fig.y_range, &mut saved);
+                    for panel in &mut fig.panels {
+                        panel.y_scale = fig.y_scale.clone();
+                        panel.y_range = fig.y_range;
+                    }
                     fig.y_scale.clone()
                 };
                 if let Some(range) = saved {
@@ -508,6 +522,16 @@ impl GraphMatrixApp {
                 self.zoom = 100;
                 self.pan = (0.0, 0.0);
                 self.pan_drag = None;
+                self.drag3d = None;
+                if self
+                    .active_figure()
+                    .plots
+                    .iter()
+                    .any(|p| p.style_kind.trim().to_ascii_lowercase().starts_with("3d "))
+                {
+                    self.active_figure_mut().view3d = gm_bridge::View3D::default();
+                    self.sync_view3d_to_bridge();
+                }
                 self.reset_page_view();
                 self.status_message = Some("Figure fitted to window".into());
             }
@@ -1177,7 +1201,8 @@ impl GraphMatrixApp {
                         json!({"layer": layer, "index": within, "color": color}),
                     );
                 }
-                self.bridge_best_effort("graph.apply", json!({"fields": {"plot_theme": choice}}));
+                // The picker changes the series palette; it is not a canvas/plot
+                // theme id, so do not store this display label in plot_theme.
                 self.mark_dirty();
                 self.status_message = Some(format!("Plot theme → {choice}"));
             }
@@ -2314,6 +2339,26 @@ impl GraphMatrixApp {
                     value: "line+symbol".into(),
                     mono: true,
                 },
+                FormField {
+                    label: "Y error column".into(),
+                    value: ws
+                        .columns
+                        .iter()
+                        .find(|c| c.role == "YErr")
+                        .map(|c| c.name.clone())
+                        .unwrap_or_default(),
+                    mono: false,
+                },
+                FormField {
+                    label: "X error column".into(),
+                    value: ws
+                        .columns
+                        .iter()
+                        .find(|c| c.role == "XErr")
+                        .map(|c| c.name.clone())
+                        .unwrap_or_default(),
+                    mono: false,
+                },
             ],
             active: 0,
             action: FormAction::AddPlot,
@@ -2332,6 +2377,9 @@ impl GraphMatrixApp {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| y_name.clone());
         let style = values.get(4).cloned().unwrap_or_else(|| "line+symbol".into());
+        let style_key = style.trim().to_ascii_lowercase();
+        let yerr = values.get(5).cloned().unwrap_or_default();
+        let xerr = values.get(6).cloned().unwrap_or_default();
         let ws = &self.snapshot.worksheet;
         let x_idx = ws.columns.iter().position(|c| c.name == x_name).unwrap_or(0);
         let y_idx = ws
@@ -2362,18 +2410,41 @@ impl GraphMatrixApp {
         let fig = self.active_figure_mut();
         let layer_idx = fig.layer_count.max(fig.panels.len() as u32).max(1) - 1;
         let color = colors[fig.plots.len() % colors.len()].to_string();
-        let symbol = if style.contains("symbol") { "o" } else { "" };
+        let needs_marker = style_key.contains("symbol")
+            || matches!(
+                style_key.as_str(),
+                "scatter" | "errorbar" | "color-mapped scatter" | "3d scatter"
+            );
+        let symbol = if needs_marker { "o" } else { "" };
+        let style_display = match style_key.as_str() {
+            "line" => "Line",
+            "line+symbol" => "Line + symbols",
+            "scatter" => "Scatter",
+            "bar" => "Bar",
+            "area" => "Area",
+            "step" => "Step",
+            "errorbar" => "Errorbar",
+            "color-mapped scatter" => "Color scatter",
+            "heatmap" => "Heatmap",
+            "contour" => "Contour",
+            "3d scatter" => "3D scatter",
+            "3d surface" => "3D surface",
+            _ => "Plot",
+        };
         fig.plots.push(Plot {
             name: legend.clone(),
-            style: if symbol.is_empty() {
-                format!("Line · {} pts", points.len())
-            } else {
-                format!("Line + symbols · {} pts", points.len())
-            },
-            style_kind: style.clone(),
+            style: format!("{style_display} · {} pts", points.len()),
+            style_kind: style_key.clone(),
             legend: legend.clone(),
             color: color.clone(),
             symbol: symbol.into(),
+            y_axis: "left".into(),
+            cmap: "viridis".into(),
+            z_label: "Value".into(),
+            z: Vec::new(),
+            yerr: Vec::new(),
+            xerr: Vec::new(),
+            grid: None,
             points,
             line_width: 2.0,
             symbol_size: 7.0,
@@ -2403,11 +2474,11 @@ impl GraphMatrixApp {
                     "x": x_name,
                     "y": y_name,
                     "legend": legend,
-                    "x_label": x_name,
-                    "y_label": y_name,
-                    "style": style,
+                    "style": style_key,
                     "color": color,
                     "symbol": symbol,
+                    "yerr": yerr,
+                    "xerr": xerr,
                     "line_width": 2.0,
                     "symbol_size": 7.0,
                     "line_style": "solid",
@@ -3624,6 +3695,7 @@ line_width: 2.0,
                 hidden: false,
                 fill: false,
                 panel,
+                ..Plot::default()
             });
             fig.legend.push(gm_bridge::LegendEntry {
                 name: curve_name.clone(),

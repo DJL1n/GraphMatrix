@@ -951,8 +951,13 @@ class BridgeRuntime:
     def _figure_from_state(
         self, base: dict[str, Any], graph_override: Any = None
     ) -> dict[str, Any]:
+        from graphmatrix.core.bands import (
+            band_baselines,
+            layer_band_transform,
+        )
         from graphmatrix.core.model import AxisScale
-        from graphmatrix.core.plotting import resolve_plot
+        from graphmatrix.core.plot_themes import series_color
+        from graphmatrix.core.plotting import grid_xyz, resolve_plot
 
         graph = (
             graph_override if graph_override is not None else self.state.active_graph
@@ -970,12 +975,21 @@ class BridgeRuntime:
                     "layout_cols": 1,
                     "panels": [],
                     "journal": "Default",
+                    "plot_theme": "",
+                    "view3d": {
+                        "azimuth": -60.0,
+                        "elevation": 30.0,
+                        "zoom": 1.0,
+                        "pan_x": 0.0,
+                        "pan_y": 0.0,
+                    },
                     "paper_label": "Light · 180 × 120 mm",
                     "width_mm": 180.0,
                     "height_mm": 120.0,
                     "dpi": 300,
                     "x_label": "X",
                     "y_label": "Y",
+                    "y2_label": "",
                     "x_scale": "Linear",
                     "y_scale": "Linear",
                     "x_range": [0.0, 1.0],
@@ -1024,48 +1038,236 @@ class BridgeRuntime:
         out = dict(base)
         layers = list(graph.layers) or [graph.first_layer]
         layer = layers[0]
+        graph_type = str(getattr(graph, "graph_type", "simple") or "simple")
+        layout_rows = max(1, int(getattr(graph, "layout_rows", 1) or 1))
+        layout_cols = max(1, int(getattr(graph, "layout_cols", 1) or 1))
+        stack_line = graph_type == "stack-line"
+        multi_panel = (
+            len(layers) > 1
+            and layout_rows * layout_cols > 1
+            and graph_type in ("stack", "x-twin", "grid")
+        )
+        y_delta = float(getattr(graph, "y_delta", 0.0) or 0.0)
+        offset_panels = graph_type in ("stack", "x-twin")
+
+        # Resolve every layer/plot first, then apply the same normalized-band
+        # transforms the exporter uses so band locations agree with export.
+        resolved_layers: list[list[tuple[Any, Any]]] = []
+        for plot_layer in layers:
+            resolved: list[tuple[Any, Any]] = []
+            for spec in plot_layer.plots:
+                data = resolve_plot(self.state.project, spec)
+                if data is not None:
+                    resolved.append((spec, data))
+            resolved_layers.append(resolved)
+
+        transforms: dict[int, Any] = {}
+        err_factors: dict[int, float] = {}
+        band_bases: dict[int, float] = {}
+        if stack_line:
+            heights: list[float] = []
+            entries_tmp: dict[int, tuple[Any, float]] = {}
+            for idx, (plot_layer, resolved) in enumerate(
+                zip(layers, resolved_layers, strict=False)
+            ):
+                values = (
+                    np.concatenate(
+                        [np.asarray(data.y, dtype=float) for _spec, data in resolved]
+                    )
+                    if resolved
+                    else np.array([], dtype=float)
+                )
+                transform, height, factor = layer_band_transform(
+                    values,
+                    mode=str(getattr(plot_layer, "y_mode", "absolute") or "absolute"),
+                    log=AxisScale(plot_layer.y_scale) == AxisScale.LOG,
+                )
+                entries_tmp[idx] = (transform, factor)
+                heights.append(height)
+            pitch = float(getattr(graph, "stack_offset", 1.2) or 1.2)
+            for idx, base_y in enumerate(band_baselines(heights, pitch)):
+                transforms[idx] = entries_tmp[idx][0]
+                err_factors[idx] = entries_tmp[idx][1]
+                band_bases[idx] = base_y
+        else:
+            for idx, (plot_layer, resolved) in enumerate(
+                zip(layers, resolved_layers, strict=False)
+            ):
+                if (
+                    str(getattr(plot_layer, "y_mode", "absolute") or "absolute")
+                    != "normalized"
+                ):
+                    continue
+                if AxisScale(plot_layer.y_scale) == AxisScale.LOG:
+                    continue
+                values = (
+                    np.concatenate(
+                        [np.asarray(data.y, dtype=float) for _spec, data in resolved]
+                    )
+                    if resolved
+                    else np.array([], dtype=float)
+                )
+                transform, _height, factor = layer_band_transform(
+                    values, mode="normalized", log=False
+                )
+                transforms[idx] = transform
+                err_factors[idx] = factor
+
         plots: list[dict[str, Any]] = []
         layer_data: list[dict[str, Any]] = []
-        all_x: list[float] = []
-        all_y: list[float] = []
-        for panel_index, plot_layer in enumerate(layers):
+        style_labels = {
+            "line": "Line",
+            "scatter": "Scatter",
+            "line+symbol": "Line + symbols",
+            "bar": "Bar",
+            "area": "Area",
+            "step": "Step",
+            "errorbar": "Errorbar",
+            "color-mapped scatter": "Color scatter",
+            "heatmap": "Heatmap",
+            "contour": "Contour",
+            "3d scatter": "3D scatter",
+            "3d surface": "3D surface",
+        }
+        marker_styles = {
+            "scatter",
+            "line+symbol",
+            "errorbar",
+            "color-mapped scatter",
+            "3d scatter",
+        }
+        z_styles = {
+            "color-mapped scatter",
+            "heatmap",
+            "contour",
+            "3d scatter",
+            "3d surface",
+        }
+
+        def _decimated(arr: Any, mask: Any, step: int) -> list[float]:
+            if arr is None:
+                return []
+            vals = np.asarray(arr, dtype=float)[mask][::step]
+            return [float(v) if np.isfinite(v) else 0.0 for v in vals]
+
+        for panel_index, (plot_layer, resolved) in enumerate(
+            zip(layers, resolved_layers, strict=False)
+        ):
             layer_x: list[float] = []
-            layer_y: list[float] = []
-            for plot_index, spec in enumerate(plot_layer.plots):
-                data = resolve_plot(self.state.project, spec)
-                if data is None:
+            layer_left_y: list[float] = []
+            layer_right_y: list[float] = []
+            x_fallback = ""
+            y_fallback = ""
+            transform = transforms.get(panel_index)
+            err_factor = err_factors.get(panel_index, 1.0)
+            offset = panel_index * y_delta if offset_panels else 0.0
+            base_y = band_bases.get(panel_index, 0.0)
+            for plot_index, (spec, data) in enumerate(resolved):
+                raw_x = np.asarray(data.x, dtype=float).ravel()
+                raw_y = np.asarray(data.y, dtype=float).ravel()
+                n = min(raw_x.size, raw_y.size)
+                raw_x, raw_y = raw_x[:n], raw_y[:n]
+                if n == 0:
                     continue
-                xs = np.asarray(data.x, dtype=float).ravel()
-                ys = np.asarray(data.y, dtype=float).ravel()
-                mask = np.isfinite(xs) & np.isfinite(ys)
-                xs, ys = xs[mask], ys[mask]
+                y_drawn = np.asarray(
+                    transform(raw_y) if transform is not None else raw_y,
+                    dtype=float,
+                )
+                if offset or base_y:
+                    y_drawn = y_drawn + offset + base_y
+                yerr_arr = (
+                    np.asarray(data.yerr, dtype=float).ravel()[:n] * err_factor
+                    if data.yerr is not None
+                    else None
+                )
+                xerr_arr = (
+                    np.asarray(data.xerr, dtype=float).ravel()[:n]
+                    if data.xerr is not None
+                    else None
+                )
+                z_arr = (
+                    np.asarray(data.z, dtype=float).ravel()[:n]
+                    if data.z is not None
+                    else None
+                )
+                mask = np.isfinite(raw_x) & np.isfinite(y_drawn)
+                xs = raw_x[mask]
+                ys = y_drawn[mask]
                 if xs.size == 0:
                     continue
-                all_x.extend(xs.tolist())
-                all_y.extend(ys.tolist())
-                layer_x.extend(xs.tolist())
-                layer_y.extend(ys.tolist())
-                step = max(1, xs.size // 2400)
+                if not x_fallback:
+                    x_fallback = str(getattr(data, "x_label", "") or "")
+                if not y_fallback:
+                    y_fallback = str(getattr(data, "y_label", "") or "")
                 style = str(getattr(spec.style, "value", spec.style))
-                color = (
-                    str(spec.color or "").lstrip("#")
-                    or SERIES_COLORS[plot_index % len(SERIES_COLORS)]
+                if style not in style_labels:
+                    style = str(getattr(spec.style, "value", spec.style) or "line")
+                explicit_color = str(spec.color or "").lstrip("#").upper()
+                default_index = (panel_index if stack_line else 0) + plot_index
+                fallback_color = series_color(default_index).lstrip("#").upper()
+                color = explicit_color or fallback_color
+                raw_symbol = str(getattr(spec, "symbol", "") or "")
+                effective_symbol = (raw_symbol or "o") if style in marker_styles else ""
+                y_axis = (
+                    "right"
+                    if str(getattr(spec, "y_axis", "left") or "left") == "right"
+                    and not stack_line
+                    else "left"
                 )
+                if y_axis == "right":
+                    layer_right_y.extend(ys.tolist())
+                else:
+                    layer_left_y.extend(ys.tolist())
+                layer_x.extend(xs.tolist())
+
+                step = max(1, xs.size // 2400)
+                grid_payload = None
+                if style in z_styles and z_arr is not None:
+                    zmask = mask & np.isfinite(z_arr)
+                    if zmask.any():
+                        gx_vals = raw_x[zmask]
+                        gy_vals = y_drawn[zmask]
+                        gz_vals = z_arr[zmask]
+                        try:
+                            gx, gy, grid = grid_xyz(
+                                gx_vals, gy_vals, gz_vals, nx=80, ny=80
+                            )
+                            flat: list[float | None] = []
+                            for value in np.asarray(grid, dtype=float).ravel():
+                                flat.append(
+                                    float(value) if np.isfinite(value) else None
+                                )
+                            grid_payload = {
+                                "x": [float(v) for v in gx],
+                                "y": [float(v) for v in gy],
+                                "z": flat,
+                            }
+                        except Exception:  # noqa: BLE001 - grid is a preview aid
+                            grid_payload = None
+
+                yerr_out = _decimated(yerr_arr, mask, step)
+                xerr_out = _decimated(xerr_arr, mask, step)
+                z_out = _decimated(z_arr, mask, step) if style in z_styles else []
+
                 plots.append(
                     {
                         "name": spec.legend or spec.y,
-                        "style": (
-                            "Line + symbols"
-                            if spec.symbol and style in ("line", "line+symbol")
-                            else "Line"
-                        )
-                        + f" · {xs.size} pts",
-                        "style_kind": "line+symbol"
-                        if spec.symbol and style in ("line", "line+symbol")
-                        else style,
+                        "style": style_labels.get(style, style) + f" · {xs.size} pts",
+                        "style_kind": style,
                         "legend": spec.legend or spec.y,
-                        "color": color.upper(),
-                        "symbol": spec.symbol,
+                        "color": color,
+                        "symbol": effective_symbol,
+                        "y_axis": y_axis,
+                        "cmap": str(getattr(spec, "cmap", "viridis") or "viridis"),
+                        "z_label": str(
+                            getattr(plot_layer, "z_label", "")
+                            or getattr(data, "z_label", "")
+                            or "Value"
+                        ),
+                        "z": z_out,
+                        "yerr": yerr_out,
+                        "xerr": xerr_out,
+                        "grid": grid_payload,
                         "line_width": float(getattr(spec, "line_width", 2.0) or 2.0),
                         "symbol_size": float(getattr(spec, "symbol_size", 7.0) or 7.0),
                         "line_style": str(
@@ -1080,107 +1282,166 @@ class BridgeRuntime:
                         ],
                     }
                 )
-            layer_data.append({"layer": plot_layer, "x": layer_x, "y": layer_y})
-        if all_x:
-            x_min = (
-                float(layer.x_min) if layer.x_min is not None else float(np.min(all_x))
+            layer_data.append(
+                {
+                    "layer": plot_layer,
+                    "x": layer_x,
+                    "left_y": layer_left_y,
+                    "right_y": layer_right_y,
+                    "x_label": str(plot_layer.x_label or x_fallback),
+                    "y_label": (
+                        ""
+                        if stack_line
+                        else (
+                            ""
+                            if graph_type == "x-twin" and panel_index > 0
+                            else str(plot_layer.y_label or y_fallback)
+                        )
+                    ),
+                }
             )
-            x_max = (
-                float(layer.x_max) if layer.x_max is not None else float(np.max(all_x))
-            )
-            y_min = (
-                float(layer.y_min) if layer.y_min is not None else float(np.min(all_y))
-            )
-            y_max = (
-                float(layer.y_max) if layer.y_max is not None else float(np.max(all_y))
-            )
-            if y_max <= y_min:
-                y_max = y_min + 1.0
-            if x_max <= x_min:
-                x_max = x_min + 1.0
-            pad = (y_max - y_min) * 0.08
-            y_min, y_max = y_min - pad, y_max + pad
-            if layer.x_min is None:
-                x_min = x_min - (x_max - x_min) * 0.02
-            if layer.x_max is None:
-                x_max = x_max + (x_max - x_min) * 0.02
+
+        def _padded_range(
+            values: list[float],
+            fallback: tuple[float, float],
+            *,
+            pad_y: float = 0.08,
+            pad_edges: tuple[float, float] | None = None,
+        ) -> list[float]:
+            if not values:
+                return [float(fallback[0]), float(fallback[1])]
+            lo = float(np.min(values))
+            hi = float(np.max(values))
+            if hi <= lo:
+                hi = lo + 1.0
+            if pad_y:
+                pad = (hi - lo) * pad_y
+                lo, hi = lo - pad, hi + pad
+            if pad_edges is not None:
+                span = hi - lo
+                if pad_edges[0]:
+                    lo -= span * 0.02
+                if pad_edges[1]:
+                    hi += span * 0.02
+            return [lo, hi]
+
+        all_x_vals = [v for entry in layer_data for v in entry["x"]]
+        if multi_panel:
+            # Each panel gets its own ranges below.
+            x_min, x_max = 0.0, 1.0
+            y_min, y_max = -1.0, 1.0
         else:
-            x_min, x_max, y_min, y_max = 0.0, 1.0, -1.0, 1.0
-        graph_type = str(getattr(graph, "graph_type", "simple") or "simple")
-        layout_rows = max(1, int(getattr(graph, "layout_rows", 1) or 1))
-        layout_cols = max(1, int(getattr(graph, "layout_cols", 1) or 1))
+            left_vals = [v for entry in layer_data for v in entry["left_y"]]
+            right_vals = [v for entry in layer_data for v in entry["right_y"]]
+            x_range = _padded_range(
+                all_x_vals,
+                (0.0, 1.0),
+                pad_y=0.0,
+                pad_edges=(
+                    layer.x_min is None,
+                    layer.x_max is None,
+                ),
+            )
+            # Explicit layer limits override auto range for the single panel.
+            if layer.x_min is not None:
+                x_range[0] = float(layer.x_min)
+            if layer.x_max is not None:
+                x_range[1] = float(layer.x_max)
+            y_range = _padded_range(left_vals, (-1.0, 1.0), pad_y=0.08)
+            if layer.y_min is not None:
+                y_range[0] = float(layer.y_min)
+            if layer.y_max is not None:
+                y_range[1] = float(layer.y_max)
+            x_min, x_max = x_range
+            y_min, y_max = y_range
+            left_global = [x_min, x_max, y_min, y_max]
+            y2_range_global = _padded_range(right_vals, (y_min, y_max), pad_y=0.08)
+        y2_range_global = locals().get("y2_range_global") or [y_min, y_max]
+
+        # Shared Y range for an X-Twin layout.
+        if graph_type == "x-twin" and multi_panel:
+            twin_vals = [v for entry in layer_data for v in entry["left_y"]]
+            shared_y = _padded_range(twin_vals, (-1.0, 1.0), pad_y=0.08)
+        else:
+            shared_y = None
 
         def _layer_range(
-            layer_obj: Any,
-            lx: list[float],
-            ly: list[float],
-            fallback_x: list[float],
-            fallback_y: list[float],
-        ) -> tuple[list[float], list[float]]:
-            if not lx or not ly:
-                rx = list(fallback_x)
-                ry = list(fallback_y)
-            else:
-                lx0 = (
-                    float(layer_obj.x_min)
-                    if layer_obj.x_min is not None
-                    else float(np.min(lx))
+            entry: dict[str, Any],
+            panel_index: int,
+        ) -> tuple[list[float], list[float], list[float]]:
+            lx = entry["x"]
+            ly = entry["left_y"]
+            ry = entry["right_y"]
+            plot_layer = entry["layer"]
+            if multi_panel:
+                rx = _padded_range(
+                    lx,
+                    (0.0, 1.0),
+                    pad_y=0.0,
+                    pad_edges=(plot_layer.x_min is None, plot_layer.x_max is None),
                 )
-                lx1 = (
-                    float(layer_obj.x_max)
-                    if layer_obj.x_max is not None
-                    else float(np.max(lx))
-                )
-                ly0 = (
-                    float(layer_obj.y_min)
-                    if layer_obj.y_min is not None
-                    else float(np.min(ly))
-                )
-                ly1 = (
-                    float(layer_obj.y_max)
-                    if layer_obj.y_max is not None
-                    else float(np.max(ly))
-                )
-                if lx1 <= lx0:
-                    lx1 = lx0 + 1.0
-                if ly1 <= ly0:
-                    ly1 = ly0 + 1.0
-                pad = (ly1 - ly0) * 0.08
-                ly0, ly1 = ly0 - pad, ly1 + pad
-                if layer_obj.x_min is None:
-                    lx0 = lx0 - (lx1 - lx0) * 0.02
-                if layer_obj.x_max is None:
-                    lx1 = lx1 + (lx1 - lx0) * 0.02
-                rx, ry = [lx0, lx1], [ly0, ly1]
-            if graph_type == "stack":
-                rx = [x_min, x_max]
-            elif graph_type == "x-twin":
-                ry = [y_min, y_max]
-            return rx, ry
+                if plot_layer.x_min is not None:
+                    rx[0] = float(plot_layer.x_min)
+                if plot_layer.x_max is not None:
+                    rx[1] = float(plot_layer.x_max)
+                ry_range = _padded_range(ly, (-1.0, 1.0), pad_y=0.08)
+                if plot_layer.y_min is not None:
+                    ry_range[0] = float(plot_layer.y_min)
+                if plot_layer.y_max is not None:
+                    ry_range[1] = float(plot_layer.y_max)
+                if graph_type == "stack":
+                    rx = [x_min, x_max] if all_x_vals else [0.0, 1.0]
+                    # Stack shares the global X range computed from all panels.
+                    rx = _padded_range(
+                        all_x_vals,
+                        (0.0, 1.0),
+                        pad_y=0.0,
+                        pad_edges=(True, True),
+                    )
+                if graph_type == "x-twin" and shared_y is not None:
+                    ry_range = list(shared_y)
+                right_range = _padded_range(ry, ry_range, pad_y=0.08)
+                return rx, ry_range, right_range
+            # Single visual panel: every layer is overlaid in one panel.
+            if not lx and not ly:
+                return [x_min, x_max], [y_min, y_max], y2_range_global
+            return (
+                _padded_range(
+                    all_x_vals,
+                    (0.0, 1.0),
+                    pad_y=0.0,
+                    pad_edges=(True, True),
+                ),
+                [y_min, y_max],
+                y2_range_global,
+            )
 
         panels_payload: list[dict[str, Any]] = []
         for panel_index, entry in enumerate(layer_data):
             plot_layer = entry["layer"]
-            rx, ry = _layer_range(
-                plot_layer,
-                entry["x"],
-                entry["y"],
-                [x_min, x_max],
-                [y_min, y_max],
-            )
+            rx, ry, y2r = _layer_range(entry, panel_index)
+            has_y2 = bool(entry["right_y"])
+            if multi_panel:
+                show_x_axis = not (
+                    graph_type == "stack" and panel_index != len(layer_data) - 1
+                )
+            else:
+                show_x_axis = True
             panels_payload.append(
                 {
                     "name": plot_layer.name,
-                    "x_label": plot_layer.x_label,
-                    "y_label": plot_layer.y_label,
+                    "x_label": entry["x_label"],
+                    "y_label": entry["y_label"],
+                    "y2_label": str(getattr(plot_layer, "y2_label", "") or ""),
                     "x_scale": AxisScale(plot_layer.x_scale).value.capitalize(),
                     "y_scale": AxisScale(plot_layer.y_scale).value.capitalize(),
+                    "y2_scale": AxisScale(plot_layer.y_scale).value.capitalize(),
                     "x_range": rx,
                     "y_range": ry,
+                    "y2_range": y2r,
+                    "has_y2": has_y2,
                     "show_y_axis": bool(plot_layer.show_y_axis),
-                    "show_x_axis": not (
-                        graph_type == "stack" and panel_index != len(layer_data) - 1
-                    ),
+                    "show_x_axis": show_x_axis,
                     "show_legend": bool(plot_layer.show_legend),
                     "tick_direction": str(
                         getattr(plot_layer, "tick_direction", "out") or "out"
@@ -1201,13 +1462,11 @@ class BridgeRuntime:
                     ],
                 }
             )
-        multi_panel = (
-            len(panels_payload) > 1
-            and layout_rows * layout_cols > 1
-            and graph_type != "stack-line"
-        )
         top_x_range = panels_payload[0]["x_range"] if multi_panel else [x_min, x_max]
         top_y_range = panels_payload[0]["y_range"] if multi_panel else [y_min, y_max]
+        if multi_panel and panels_payload:
+            x_min, x_max = top_x_range
+            y_min, y_max = top_y_range
         graph_layout = getattr(graph, "layout", None)
         if not isinstance(graph_layout, dict):
             graph_layout = {}
@@ -1248,6 +1507,8 @@ class BridgeRuntime:
             )
         )
         subtitle = str(graph_layout.get("subtitle", "") or "")
+        first_x_label = layer_data[0]["x_label"] if layer_data else layer.x_label
+        first_y_label = layer_data[0]["y_label"] if layer_data else layer.y_label
         out.update(
             {
                 "id": graph.name,
@@ -1259,6 +1520,28 @@ class BridgeRuntime:
                     graph_layout.get("show_subtitle", bool(subtitle))
                 ),
                 "journal": str(graph_layout.get("journal", journal_label)),
+                "plot_theme": str(getattr(graph, "plot_theme", "") or ""),
+                "view3d": {
+                    "azimuth": float(
+                        (graph_layout.get("view3d") or {}).get("azimuth", -60.0)
+                    )
+                    if isinstance(graph_layout.get("view3d"), dict)
+                    else -60.0,
+                    "elevation": float(
+                        (graph_layout.get("view3d") or {}).get("elevation", 30.0)
+                    )
+                    if isinstance(graph_layout.get("view3d"), dict)
+                    else 30.0,
+                    "zoom": float((graph_layout.get("view3d") or {}).get("zoom", 1.0))
+                    if isinstance(graph_layout.get("view3d"), dict)
+                    else 1.0,
+                    "pan_x": float((graph_layout.get("view3d") or {}).get("pan_x", 0.0))
+                    if isinstance(graph_layout.get("view3d"), dict)
+                    else 0.0,
+                    "pan_y": float((graph_layout.get("view3d") or {}).get("pan_y", 0.0))
+                    if isinstance(graph_layout.get("view3d"), dict)
+                    else 0.0,
+                },
                 "paper_label": str(
                     graph_layout.get(
                         "paper_label",
@@ -1276,8 +1559,11 @@ class BridgeRuntime:
                 "layout_rows": layout_rows,
                 "layout_cols": layout_cols,
                 "panels": panels_payload,
-                "x_label": str(_axis_override("x_label", layer.x_label)),
-                "y_label": str(_axis_override("y_label", layer.y_label)),
+                "x_label": str(_axis_override("x_label", first_x_label)),
+                "y_label": str(
+                    _axis_override("y_label", "" if stack_line else first_y_label)
+                ),
+                "y2_label": str(getattr(layer, "y2_label", "") or ""),
                 "x_scale": AxisScale(
                     str(_axis_override("x_scale", layer.x_scale)).lower()
                 ).value.capitalize(),
@@ -2035,6 +2321,10 @@ class BridgeRuntime:
             fields_raw = {
                 k: v for k, v in params.items() if k not in ("graph", "layer")
             }
+        layer_target: int | None = None
+        if params.get("layer") is not None:
+            with contextlib.suppress(TypeError, ValueError):
+                layer_target = int(params.get("layer"))
         if not fields_raw:
             raise BridgeError("graph.apply requires non-empty 'fields'")
         fields: dict[str, Any] = {}
@@ -2070,6 +2360,24 @@ class BridgeRuntime:
             elif key == "plot_theme":
                 plot_theme_value = str(value or "")
                 fields["plot_theme"] = plot_theme_value
+            elif key == "view3d":
+                if isinstance(value, dict):
+                    with contextlib.suppress(TypeError, ValueError):
+                        fields["view3d"] = {
+                            "azimuth": float(value.get("azimuth", -60.0)),
+                            "elevation": max(
+                                -89.0, min(89.0, float(value.get("elevation", 30.0)))
+                            ),
+                            "zoom": max(
+                                0.15, min(20.0, float(value.get("zoom", 1.0) or 1.0))
+                            ),
+                            "pan_x": max(
+                                -3.0, min(3.0, float(value.get("pan_x", 0.0)))
+                            ),
+                            "pan_y": max(
+                                -3.0, min(3.0, float(value.get("pan_y", 0.0)))
+                            ),
+                        }
             elif key in ("graph_type_label",):
                 graph_type_value = self._normalize_graph_type(value)
                 fields["graph_type"] = graph_type_value
@@ -2245,7 +2553,27 @@ class BridgeRuntime:
                 "axis_style",
                 "axis_color",
                 "axis_width",
+                "view3d",
             }
+            layer_bound_keys = {
+                "x_label",
+                "y_label",
+                "x_scale",
+                "y_scale",
+                "x_min",
+                "x_max",
+                "y_min",
+                "y_max",
+                "show_legend",
+                "minor_ticks",
+                "show_y_axis",
+                "tick_direction",
+                "axis_style",
+                "axis_color",
+                "axis_width",
+            }
+            if layer_target is not None:
+                ui_layout_keys -= layer_bound_keys
             ui_layout_updates = {
                 key: value for key, value in fields.items() if key in ui_layout_keys
             }
@@ -2269,7 +2597,7 @@ class BridgeRuntime:
             layer_fields: dict[str, Any] = {}
             graph_fields: dict[str, Any] = {}
             for key, value in fields.items():
-                if key in ("x_label", "y_label", "x_scale", "y_scale"):
+                if key in ("x_label", "y_label", "y2_label", "x_scale", "y_scale"):
                     layer_fields[key] = value
                 elif key in ("x_min", "x_max", "y_min", "y_max"):
                     with contextlib.suppress(TypeError, ValueError):
@@ -2294,9 +2622,18 @@ class BridgeRuntime:
                         SetAttributesCommand(graph, "Edit Graph", **graph_fields)
                     )
                 if layer_fields:
-                    for layer in graph.layers:
+                    targets = graph.layers
+                    if layer_target is not None:
+                        targets = [
+                            graph.layers[
+                                max(0, min(layer_target, len(graph.layers) - 1))
+                            ]
+                        ]
+                    for target_layer in targets:
                         self.state.commands.push(
-                            SetAttributesCommand(layer, "Edit Axes", **layer_fields)
+                            SetAttributesCommand(
+                                target_layer, "Edit Axes", **layer_fields
+                            )
                         )
                 if plot_theme_value:
                     palette = self._PALETTES.get(plot_theme_value.strip().lower())
@@ -2579,15 +2916,47 @@ class BridgeRuntime:
             symbol = "o" if style_value == PlotStyle.LINE_SYMBOL.value else ""
         existing_count = sum(len(layer.plots) for layer in graph.layers)
         raw_color = str(params.get("color") or "").strip().lstrip("#").upper()
-        color = raw_color or SERIES_COLORS[existing_count % len(SERIES_COLORS)]
-        color = f"#{color}"
+        if not raw_color:
+            from graphmatrix.core.plot_themes import series_color
+
+            raw_color = series_color(existing_count).lstrip("#").upper()
+        color = f"#{raw_color}"
         line_width = float(params.get("line_width", 2.0) or 2.0)
         symbol_size = float(params.get("symbol_size", 7.0) or 7.0)
         line_style = str(params.get("line_style", "solid") or "solid")
+        yerr_name = str(params.get("yerr") or "").strip() or None
+        xerr_name = str(params.get("xerr") or "").strip() or None
+        if style_value == PlotStyle.ERRORBAR.value:
+            sheet = self.state.project.sheet(str(params.get("sheet", "")))
+            if sheet is not None:
+                from graphmatrix.core.model import ColumnType
+
+                if yerr_name is None:
+                    auto = next(
+                        (
+                            c.name
+                            for c in sheet.columns
+                            if c.col_type == ColumnType.YERR
+                        ),
+                        None,
+                    )
+                    yerr_name = auto
+                if xerr_name is None:
+                    auto = next(
+                        (
+                            c.name
+                            for c in sheet.columns
+                            if c.col_type == ColumnType.XERR
+                        ),
+                        None,
+                    )
+                    xerr_name = auto
         spec = PlotSpec(
             source=str(params.get("sheet", "Book1/Sheet1")),
             x=str(params.get("x", "X")),
             y=str(params.get("y", "Y")),
+            yerr=yerr_name,
+            xerr=xerr_name,
             style=style_value,
             color=color,
             legend=str(params.get("legend", params.get("y", "Y"))),
@@ -2595,14 +2964,19 @@ class BridgeRuntime:
             symbol_size=symbol_size,
             line_width=line_width,
             line_style=line_style,
+            y_axis=str(params.get("y_axis", "left") or "left"),
+            z=str(params.get("z", "") or ""),
+            cmap=str(params.get("cmap", "viridis") or "viridis"),
             fill=bool(params.get("fill", False)),
             hidden=bool(params.get("hidden", False)),
         )
         layer_index = int(params.get("layer", 0))
         layer = graph.layers[min(layer_index, len(graph.layers) - 1)]
-        if params.get("x_label") is not None:
+        # Axis labels are auto-derived from the plotted columns when empty;
+        # never overwrite a user's custom labels when adding another plot.
+        if params.get("x_label") and not layer.x_label:
             layer.x_label = str(params.get("x_label") or "")
-        if params.get("y_label") is not None:
+        if params.get("y_label") and not layer.y_label:
             layer.y_label = str(params.get("y_label") or "")
         if self.demo_mode:
             fig = self.demo["figure"]

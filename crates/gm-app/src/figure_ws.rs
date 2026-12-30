@@ -101,6 +101,7 @@ line_width: 2.0,
             hidden: false,
             fill: false,
             panel: 0,
+            ..Plot::default()
         };
     fig.plots = vec![
         make(
@@ -385,7 +386,33 @@ impl GraphMatrixApp {
             .bg(th.bg_chrome())
             .border_b_1()
             .border_color(th.border_subtle());
-        for (i, fig_item) in self.figures.iter().enumerate() {
+        let total_figs = self.figures.len();
+        let tab_width_budget = (self.canvas_width - 220.0).max(110.0);
+        let max_visible_tabs = ((tab_width_budget / 112.0).floor() as usize).clamp(1, 8);
+        let (tab_start, tab_end) = if total_figs <= max_visible_tabs {
+            (0, total_figs)
+        } else {
+            let mut start = self.active_tab.min(total_figs - 1);
+            if start + max_visible_tabs > total_figs {
+                start = total_figs - max_visible_tabs;
+            }
+            (start, start + max_visible_tabs)
+        };
+        if tab_start > 0 {
+            tabs = tabs.child(
+                div()
+                    .id("graph-tab-scroll-left")
+                    .size(px(24.0))
+                    .rounded(px(5.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_click(on(cx, Act::SelectTab(tab_start - 1)))
+                    .child(icon("chevron-left", 13.0, th.text_secondary())),
+            );
+        }
+        for (i, fig_item) in self.figures.iter().enumerate().skip(tab_start).take(tab_end - tab_start) {
             let active = i == self.active_tab;
             let mut tab = div()
                 .id(SharedString::from(format!("graph-tab-{}", i)))
@@ -439,6 +466,20 @@ impl GraphMatrixApp {
                 );
             }
             tabs = tabs.child(tab);
+        }
+        if tab_end < total_figs {
+            tabs = tabs.child(
+                div()
+                    .id("graph-tab-scroll-right")
+                    .size(px(24.0))
+                    .rounded(px(5.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_click(on(cx, Act::SelectTab(tab_end)))
+                    .child(icon("chevron-right", 13.0, th.text_secondary())),
+            );
         }
         tabs = tabs
             .child(
@@ -544,11 +585,29 @@ impl GraphMatrixApp {
                     this.paper_right_click(event, cx);
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, event, window, cx| {
+                    this.paper_mouse_down(event, window, cx);
+                }),
+            )
             .on_mouse_move(cx.listener(|this, event, _window, cx| {
                 this.paper_mouse_move(event, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
+                cx.listener(|this, event, _window, cx| {
+                    this.paper_mouse_up(event, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|this, event, _window, cx| {
+                    this.paper_mouse_up(event, cx);
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
                 cx.listener(|this, event, _window, cx| {
                     this.paper_mouse_up(event, cx);
                 }),
@@ -847,18 +906,100 @@ impl GraphMatrixApp {
         // AXES section.
         let x_linear = fig.x_scale != "Log";
         let y_linear = fig.y_scale != "Log";
-        let xlabel_focus = editing(self, &EditTarget::FigureXLabel);
-        let ylabel_focus = editing(self, &EditTarget::FigureYLabel);
-        let axes_fields = inspector_section_fields()
+        let panel_count = fig.panels.len().max(fig.layer_count as usize).max(1);
+        let has_panel_labels = panel_count > 1
+            || fig.graph_type.eq_ignore_ascii_case("double-y")
+            || fig.panels.iter().any(|p| p.has_y2);
+        let active_panel = self.active_panel.min(panel_count.saturating_sub(1));
+        let panel_meta = fig.panels.get(active_panel);
+        let panel_x = panel_meta
+            .map(|p| p.x_label.clone())
+            .unwrap_or_else(|| fig.x_label.clone());
+        let panel_y = panel_meta
+            .map(|p| p.y_label.clone())
+            .unwrap_or_else(|| fig.y_label.clone());
+        let panel_y2 = panel_meta
+            .map(|p| p.y2_label.clone())
+            .unwrap_or_else(|| fig.y2_label.clone());
+        let x_target = if has_panel_labels {
+            EditTarget::PanelXLabel(active_panel)
+        } else {
+            EditTarget::FigureXLabel
+        };
+        let y_target = if has_panel_labels {
+            EditTarget::PanelYLabel(active_panel)
+        } else {
+            EditTarget::FigureYLabel
+        };
+        let y2_target = EditTarget::PanelY2Label(active_panel);
+        let xlabel_focus = editing(self, &x_target);
+        let ylabel_focus = editing(self, &y_target);
+        let y2label_focus = editing(self, &y2_target);
+        let mut axes_fields = inspector_section_fields();
+        if has_panel_labels {
+            let mut chips = div()
+                .h(px(26.0))
+                .w_full()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(4.0))
+                .overflow_hidden();
+            for idx in 0..panel_count.min(12) {
+                let selected = idx == active_panel;
+                chips = chips.child(
+                    div()
+                        .id(SharedString::from(format!("fig-panel-{}", idx)))
+                        .cursor_pointer()
+                        .on_click(on_ui(cx, format!("fig.panel:{}", idx)))
+                        .child(
+                            div()
+                                .h(px(22.0))
+                                .px(px(8.0))
+                                .rounded(px(5.0))
+                                .border_1()
+                                .border_color(if selected {
+                                    th.accent_border()
+                                } else {
+                                    th.border_subtle()
+                                })
+                                .bg(if selected {
+                                    th.accent_soft()
+                                } else {
+                                    th.bg_input()
+                                })
+                                .flex()
+                                .items_center()
+                                .font_family(FONT_MONO)
+                                .text_size(px(9.5))
+                                .text_color(if selected {
+                                    th.accent_text()
+                                } else {
+                                    th.text_secondary()
+                                })
+                                .child(format!("P{}", idx + 1)),
+                        ),
+                );
+            }
+            axes_fields = axes_fields.child(field_row("Panel", chips, th));
+        }
+        axes_fields = axes_fields
             .child(field_row(
                 "X label",
                 div()
                     .id("fig-xlabel")
                     .cursor_pointer()
-                    .on_click(on_ui(cx, "fig.field:x_label"))
+                    .on_click(on_ui(
+                        cx,
+                        if has_panel_labels {
+                            "fig.field:panel_x"
+                        } else {
+                            "fig.field:x_label"
+                        },
+                    ))
                     .child(boxed_input(
                         self,
-                        edit_value(self, &EditTarget::FigureXLabel, fig.x_label.clone()),
+                        edit_value(self, &x_target, panel_x),
                         th,
                         xlabel_focus,
                         false,
@@ -870,16 +1011,41 @@ impl GraphMatrixApp {
                 div()
                     .id("fig-ylabel")
                     .cursor_pointer()
-                    .on_click(on_ui(cx, "fig.field:y_label"))
+                    .on_click(on_ui(
+                        cx,
+                        if has_panel_labels {
+                            "fig.field:panel_y"
+                        } else {
+                            "fig.field:y_label"
+                        },
+                    ))
                     .child(boxed_input(
                         self,
-                        edit_value(self, &EditTarget::FigureYLabel, fig.y_label.clone()),
+                        edit_value(self, &y_target, panel_y),
                         th,
                         ylabel_focus,
                         false,
                     )),
                 th,
-            ))
+            ));
+        if has_panel_labels {
+            axes_fields = axes_fields.child(field_row(
+                "Y2 label",
+                div()
+                    .id("fig-y2label")
+                    .cursor_pointer()
+                    .on_click(on_ui(cx, "fig.field:panel_y2"))
+                    .child(boxed_input(
+                        self,
+                        edit_value(self, &y2_target, panel_y2),
+                        th,
+                        y2label_focus,
+                        false,
+                    )),
+                th,
+            ));
+        }
+        axes_fields = axes_fields
             .child(field_row(
                 "X scale",
                 div()

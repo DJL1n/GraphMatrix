@@ -69,8 +69,12 @@ def test_peak_markers_from_table_headers_and_limits():
         },
     )
     markers = peak_markers_from_result(result)
-    assert markers == pytest.approx([(1.25, 0.75), (2.5, 3.0)])
-    assert peak_markers_from_result(result, max_points=1) == pytest.approx([(2.5, 3.0)])
+    assert len(markers) == 2
+    assert markers[0] == pytest.approx((1.25, 0.75))
+    assert markers[1] == pytest.approx((2.5, 3.0))
+    limited_one = peak_markers_from_result(result, max_points=1)
+    assert len(limited_one) == 1
+    assert limited_one[0] == pytest.approx((2.5, 3.0))
     assert peak_markers_from_result(result, max_points=0) == []
 
     wide = AnalysisResult(

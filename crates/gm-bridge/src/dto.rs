@@ -158,6 +158,42 @@ fn default_layer_count() -> u32 {
     1
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct View3D {
+    #[serde(default = "default_view_azimuth")]
+    pub azimuth: f64,
+    #[serde(default = "default_view_elevation")]
+    pub elevation: f64,
+    #[serde(default = "default_view_zoom")]
+    pub zoom: f64,
+    #[serde(default)]
+    pub pan_x: f64,
+    #[serde(default)]
+    pub pan_y: f64,
+}
+
+fn default_view_azimuth() -> f64 {
+    -60.0
+}
+fn default_view_elevation() -> f64 {
+    30.0
+}
+fn default_view_zoom() -> f64 {
+    1.0
+}
+
+impl Default for View3D {
+    fn default() -> Self {
+        Self {
+            azimuth: default_view_azimuth(),
+            elevation: default_view_elevation(),
+            zoom: default_view_zoom(),
+            pan_x: 0.0,
+            pan_y: 0.0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Figure {
     #[serde(default)]
@@ -183,6 +219,10 @@ pub struct Figure {
     #[serde(default)]
     pub journal: String,
     #[serde(default)]
+    pub plot_theme: String,
+    #[serde(default)]
+    pub view3d: View3D,
+    #[serde(default)]
     pub paper_label: String,
     #[serde(default)]
     pub width_mm: f64,
@@ -194,6 +234,8 @@ pub struct Figure {
     pub x_label: String,
     #[serde(default)]
     pub y_label: String,
+    #[serde(default)]
+    pub y2_label: String,
     #[serde(default)]
     pub x_scale: String,
     #[serde(default)]
@@ -277,13 +319,21 @@ pub struct FigurePanel {
     #[serde(default)]
     pub y_label: String,
     #[serde(default)]
+    pub y2_label: String,
+    #[serde(default)]
     pub x_scale: String,
     #[serde(default)]
     pub y_scale: String,
     #[serde(default)]
+    pub y2_scale: String,
+    #[serde(default)]
     pub x_range: [f64; 2],
     #[serde(default)]
     pub y_range: [f64; 2],
+    #[serde(default)]
+    pub y2_range: [f64; 2],
+    #[serde(default)]
+    pub has_y2: bool,
     #[serde(default = "default_true")]
     pub show_y_axis: bool,
     #[serde(default = "default_true")]
@@ -310,10 +360,14 @@ impl Default for FigurePanel {
             name: String::new(),
             x_label: String::new(),
             y_label: String::new(),
+            y2_label: String::new(),
             x_scale: "Linear".into(),
             y_scale: "Linear".into(),
+            y2_scale: "Linear".into(),
             x_range: [0.0, 1.0],
             y_range: [0.0, 1.0],
+            y2_range: [0.0, 1.0],
+            has_y2: false,
             show_y_axis: true,
             show_x_axis: true,
             show_legend: true,
@@ -350,6 +404,17 @@ pub struct Annotation {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PlotGrid {
+    #[serde(default)]
+    pub x: Vec<f64>,
+    #[serde(default)]
+    pub y: Vec<f64>,
+    /// Row-major grid values, `y.len() * x.len()` entries.
+    #[serde(default)]
+    pub z: Vec<Option<f64>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Plot {
     #[serde(default)]
     pub name: String,
@@ -363,6 +428,20 @@ pub struct Plot {
     pub color: String,
     #[serde(default)]
     pub symbol: String,
+    #[serde(default)]
+    pub y_axis: String,
+    #[serde(default)]
+    pub cmap: String,
+    #[serde(default)]
+    pub z_label: String,
+    #[serde(default)]
+    pub z: Vec<f64>,
+    #[serde(default)]
+    pub yerr: Vec<f64>,
+    #[serde(default)]
+    pub xerr: Vec<f64>,
+    #[serde(default)]
+    pub grid: Option<PlotGrid>,
     #[serde(default)]
     pub points: Vec<[f64; 2]>,
     #[serde(default)]
@@ -388,6 +467,13 @@ impl Default for Plot {
             legend: String::new(),
             color: String::new(),
             symbol: String::new(),
+            y_axis: "left".into(),
+            cmap: "viridis".into(),
+            z_label: "Value".into(),
+            z: Vec::new(),
+            yerr: Vec::new(),
+            xerr: Vec::new(),
+            grid: None,
             points: Vec::new(),
             hidden: false,
             fill: false,
