@@ -44,9 +44,18 @@ Export graphs from a saved project file. Options:
 | `--height` | `75.0` | Figure height in millimetres |
 | `--transparent` | off | Transparent background |
 | `--white` | off | Print-safe white paper and black ink |
+| `--json` | off | Print exported file paths as JSON instead of progress messages |
 
 Exports use the graph's saved theme, journal preset, layout, annotations,
 reference lines, and view settings where applicable.
+
+With `--json`, a successful export writes a single JSON object to stdout,
+matching the MCP `export` tool. For example, if the first graph is named `Signal`:
+
+```console
+$ graphmatrix export project.rsproj -g 1 --format svg --out out --json
+{"files":["out/Signal.svg"]}
+```
 
 ### `graphmatrix list`
 
